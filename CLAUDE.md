@@ -21,11 +21,17 @@ docs/
   vietnamese-learning-plan.md  # content/planning notes for the learning tool
 .cursor/skills/add-webtool/  # Cursor skill + examples for scaffolding a new tool
 .claude/skills/tilebound/     # agent guide + smoke test for the Tilebound game and its wiki
+.claude/skills/signal-search/ # agent guide + smoke test for the Signal Search game
+.claude/skills/mech-crew/     # agent guide + smoke test for the Mech Crew game
 ```
 
 The current tools are listed in `docs/index.html`; check `docs/tools/` rather than relying on a list here.
 
 **Tilebound** (the grid dungeon/squad game, `docs/tools/tilebound*.html`) is the largest tool. For any request about it, or about its wiki, however loosely worded, read `.claude/skills/tilebound/SKILL.md` first. It maps files, vocabulary, architecture and recipes, and explains how to run its smoke test.
+
+**Signal Search** (the neon hidden-terrain treasure hunt, `docs/tools/signal-search.html`) has its own guide: for any request about it, read `.claude/skills/signal-search/SKILL.md` first. Its design history lives in the separate `Zr0w/signal-search-game` repo.
+
+**Mech Crew** (the three-player co-op giant robot in 3D, `docs/tools/mech-crew.html`) has its own guide too: for any request about it — physics, tipping, the tuning sliders, the maps or the walker — read `.claude/skills/mech-crew/SKILL.md` first.
 
 ## Branches and deployment
 
@@ -36,7 +42,7 @@ The current tools are listed in `docs/index.html`; check `docs/tools/` rather th
 ## Conventions
 
 - **Each tool is self-contained**: one `docs/tools/<name>.html` + its matching `docs/js/<name>.js`. No shared component system. One exception: Tilebound splits its script into `tilebound-data.js` (shared with its wiki page so their numbers can't drift), `tilebound-sfx.js` (synthesized sound effects) and `tilebound.js`.
-- **Styling:** global base is [Simple.css](https://simplecss.org/) CDN; page-specific styles go in a `<style>` block in the HTML file.
+- **Styling:** global base is [Simple.css](https://simplecss.org/) CDN; page-specific styles go in a `<style>` block in the HTML file. Full-page games with their own theme (Niu Lai World, Tilebound, Signal Search, Mech Crew) omit Simple.css and say so in a comment in the page head.
 - **No build toolchain:** edit files directly. Keep pages dependency-free or CDN-only; no npm installs.
 - **Adding a new tool:** create `docs/tools/<name>.html` and `docs/js/<name>.js`, and add a list item to the Webtools section of `docs/index.html`. The `.cursor/skills/add-webtool` skill describes the same workflow in detail.
 - **Blog posts** live in `docs/blog/` as one `<slug>.html` per post (kebab-case filename).
