@@ -756,13 +756,16 @@ function updateVM(dt) {
 
 // ---------- mode switching ----------
 const gl = renderer.domElement;
-let switching = false;
+let switching = false, noLock = false;
+// pointer lock can be refused (sandboxed frames); then mouse-look works off plain mouse movement
+function lock() { try { const r = gl.requestPointerLock && gl.requestPointerLock(); if (r && r.catch) r.catch(() => { noLock = true; }); } catch (e) { noLock = true; } }
+const looking = () => !!document.pointerLockElement || noLock;
 function setMode(m, quiet) {
   mode = m;
   $('rts').classList.toggle('hide', m !== 'rts'); $('fps').classList.toggle('hide', m !== 'fps'); $('labels').classList.toggle('hide', m !== 'rts');
   terr.visible = m === 'rts'; scene.fog = m === 'fps' ? fpsFog : null;
   if (P.officer) P.officer.isPlayer = m === 'fps' && P.ent === P.officer && !P.dead;
-  if (m === 'fps') { G.sel = []; G.pending = null; if (!quiet) gl.requestPointerLock && gl.requestPointerLock(); }
+  if (m === 'fps') { G.sel = []; G.pending = null; if (!quiet) lock(); }
   else if (document.pointerLockElement) { switching = true; document.exitPointerLock(); }
   if (m === 'rts') { cam.x = HQ[0].x + 30; cam.z = 0; }
 }
@@ -814,7 +817,7 @@ gl.addEventListener('mousedown', e => {
   audioInit();
   if (paused) return;
   if (mode === 'fps') {
-    if (!document.pointerLockElement) { gl.requestPointerLock(); return; }
+    if (!looking()) { lock(); return; }
     if (e.button === 0) { P.mdown = true; P.trig = true; }
     if (e.button === 2) {
       P.rmb = true;
@@ -831,7 +834,7 @@ gl.addEventListener('mousedown', e => {
 });
 addEventListener('mousemove', e => {
   mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
-  if (mode === 'fps' && document.pointerLockElement && !paused) {
+  if (mode === 'fps' && looking() && !paused) {
     const sens = 0.0022 * (P.ads > 0.5 ? 0.55 : 1);
     P.yaw -= e.movementX * sens; P.pitch = clamp(P.pitch - e.movementY * sens, -1.35, 1.35); return;
   }
@@ -879,6 +882,7 @@ addEventListener('keydown', e => {
   }
 });
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyM') P.mapOpen = false; });
+document.addEventListener('pointerlockerror', () => { noLock = true; });
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement && mode === 'fps' && !switching && !G.over && started) showOverlay('pause');
   switching = false; P.mdown = P.rmb = false;
@@ -1016,7 +1020,7 @@ function showOverlay(kind) {
 function ovlAction() {
   if (ovlKind === 'over') { newGame(); }
   $('ovl').classList.add('hide'); paused = false; started = true; document.body.classList.add('playing');
-  if (mode === 'fps') gl.requestPointerLock();
+  if (mode === 'fps') lock();
 }
 function gameOver(win) { G.over = win ? 'win' : 'lose'; if (document.pointerLockElement) { switching = true; document.exitPointerLock(); } setMode('rts', true); showOverlay('over'); }
 
