@@ -153,6 +153,10 @@ function findPath(sx, sz, tx, tz) {
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1; // filmic grade: softer highlights, richer midtones
+let WIND = { value: 0 }; // shared clock for grass sway and flag cloth
+const srnd = (() => { let a = 1337; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; })(); // seeded, so props sit in the same place every game
+const srr = (a, b) => a + srnd() * (b - a);
 const scene = new THREE.Scene();
 const SKY = 0xc8d8d6;
 scene.background = (() => { const c = document.createElement('canvas'); c.width = 2; c.height = 256; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256);
@@ -171,6 +175,14 @@ const wx = x => (x + HX) * GPX, wz = z => (z + HZ) * GPX;
 (function drawGround() {
   const g = gcv.getContext('2d');
   g.fillStyle = '#a7aa6f'; g.fillRect(0, 0, gcv.width, gcv.height);
+  for (let i = 0; i < 260; i++) { // big soft patches of drier and lusher ground
+    const x = Math.random() * gcv.width, y = Math.random() * gcv.height, r = rnd(40, 160), gr = g.createRadialGradient(x, y, 0, x, y, r);
+    const c = Math.random() < 0.5 ? '135,145,78' : '190,182,120'; gr.addColorStop(0, `rgba(${c},.35)`); gr.addColorStop(1, `rgba(${c},0)`); g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  for (const p of POINTS.concat(HQ.map(h => ({ x: h.x, z: h.z + 10 })))) { // trampled earth where the fighting happens
+    const r = 11 * GPX, gr = g.createRadialGradient(wx(p.x), wz(p.z), 0, wx(p.x), wz(p.z), r);
+    gr.addColorStop(0, 'rgba(160,135,95,.75)'); gr.addColorStop(0.6, 'rgba(160,135,95,.35)'); gr.addColorStop(1, 'rgba(160,135,95,0)'); g.fillStyle = gr; g.fillRect(wx(p.x) - r, wz(p.z) - r, 2 * r, 2 * r);
+  }
   for (let i = 0; i < 9000; i++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(120,125,70,.25)' : 'rgba(200,195,140,.22)'; g.fillRect(Math.random() * gcv.width, Math.random() * gcv.height, rnd(2, 7), rnd(2, 7)); }
   g.strokeStyle = '#bba57a'; g.lineWidth = 4 * GPX; g.lineCap = g.lineJoin = 'round';
   for (const road of [[[-86, 0], [-52, -42], [0, -50], [52, -42], [86, 0]], [[-86, 0], [-52, 42], [0, 50], [52, 42], [86, 0]], [[-86, 0], [0, 0], [86, 0]], [[0, -50], [0, 50]]]) {
@@ -220,11 +232,31 @@ function drawTerritory() {
   g.putImageData(im, 0, 0); terrTex.needsUpdate = true;
 }
 
+// cloth: a segmented plane hinged at the pole (x = 0); waveCloth() ripples every flag each frame
+const CLOTH = [];
+function clothGeo(w, h) { const g = new THREE.PlaneGeometry(w, h, 12, 4).translate(w / 2, 0, 0); g.userData.base = g.attributes.position.array.slice(); g.userData.w = w; CLOTH.push(g); return g; }
+function waveCloth(t) {
+  CLOTH.forEach((g, k) => { const a = g.attributes.position.array, b = g.userData.base, w = g.userData.w;
+    for (let i = 0; i < a.length; i += 3) { const u = b[i] / w; a[i + 2] = Math.sin(b[i] * 2.6 - t * 5.5 + k) * 0.2 * u + Math.sin(b[i] * 5 - t * 9 + b[i + 1] * 2) * 0.05 * u; a[i + 1] = b[i + 1] - u * u * 0.12; }
+    g.attributes.position.needsUpdate = true; g.computeVertexNormals(); });
+}
+
 // tall-grass tufts (instanced) and buildings
 (function decor() {
   const pts = [];
   for (const [x, z, rx, rz] of GRASS) for (let i = 0; i < rx * rz * 1.6; i++) { const a = Math.random() * TAU, r = Math.sqrt(Math.random()); pts.push([x + Math.cos(a) * r * rx, z + Math.sin(a) * r * rz]); }
-  const im = new THREE.InstancedMesh(new THREE.ConeGeometry(0.22, 1.1, 4), new THREE.MeshLambertMaterial({ color: 0xffffff }), pts.length);
+  const grassM = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  grassM.onBeforeCompile = sh => { // wind: bend each tuft by height, phase from its position
+    sh.uniforms.uTime = WIND;
+    sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float hh = position.y + 0.55; vec4 ip = vec4(0.0);
+      #ifdef USE_INSTANCING
+      ip = instanceMatrix[3];
+      #endif
+      transformed.x += sin(uTime * 1.7 + ip.x * 0.35 + ip.z * 0.2) * 0.14 * hh * hh;
+      transformed.z += cos(uTime * 1.3 + ip.z * 0.3) * 0.09 * hh * hh;`);
+  };
+  const im = new THREE.InstancedMesh(new THREE.ConeGeometry(0.22, 1.1, 4), grassM, pts.length);
   const gc = new THREE.Color(); im.receiveShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
   pts.forEach(([x, z], i) => { const k = rnd(0.7, 1.4); s.set(k, k * rnd(0.8, 1.3), k); q.setFromAxisAngle(new THREE.Vector3(rnd(-1, 1), 0, rnd(-1, 1)).normalize(), rnd(0, 0.35)); m.compose(new THREE.Vector3(x, 0.45 * s.y, z), q, s); im.setMatrixAt(i, m); gc.setHSL(rnd(0.22, 0.29), rnd(0.35, 0.5), rnd(0.28, 0.4)); im.setColorAt(i, gc); });
@@ -258,22 +290,59 @@ function drawTerritory() {
   tp.forEach(([x, z, k], i) => { m.compose(new THREE.Vector3(x, 1.1 * k, z), q.set(0, 0, 0, 1), s.set(k, k, k)); trunk.setMatrixAt(i, m);
     m.compose(new THREE.Vector3(x, 4.3 * k, z), q, s.set(k, k * rnd(0.9, 1.3), k)); crown.setMatrixAt(i, m); gc.setHSL(rnd(0.24, 0.32), rnd(0.3, 0.45), rnd(0.18, 0.27)); crown.setColorAt(i, gc); });
   scene.add(trunk, crown);
+  // ---- props (scenery only: low enough not to matter for sight lines) ----
+  const free = (x, z, r) => Math.abs(x) < HX - 2 && Math.abs(z) < HZ - 2 && !OBS.some(o => x > o.x0 - r && x < o.x1 + r && z > o.z0 - r && z < o.z1 + r) && !HQ.some(h => dd2(x, z, h.x, h.z) < 36);
+  const shade = (o) => { o.castShadow = o.receiveShadow = true; scene.add(o); return o; };
+  const crateM = new THREE.MeshLambertMaterial({ color: 0x8a6a40 }), barrelM = new THREE.MeshLambertMaterial({ color: 0x4f5a3a }), rockM = new THREE.MeshLambertMaterial({ color: 0x8d8a82, flatShading: true }), bagM = new THREE.MeshLambertMaterial({ color: 0xa8976c });
+  const crateG = new THREE.BoxGeometry(0.8, 0.8, 0.8), barrelG = new THREE.CylinderGeometry(0.3, 0.3, 0.9, 10), bagG = new THREE.BoxGeometry(0.9, 0.32, 0.45);
+  for (const o of OBS) if (!o.low) { // crates and barrels stacked by buildings
+    for (let k = 0; k < 3; k++) { const side = srnd() < 0.5 ? -1 : 1, x = srnd() < 0.5 ? (side < 0 ? o.x0 - 0.7 : o.x1 + 0.7) : srr(o.x0, o.x1), z = Math.abs(x - (o.x0 + o.x1) / 2) > (o.x1 - o.x0) / 2 ? srr(o.z0, o.z1) : (side < 0 ? o.z0 - 0.7 : o.z1 + 0.7);
+      if (Math.abs(x) > HX - 2 || Math.abs(z) > HZ - 2) continue;
+      if (srnd() < 0.55) { const c = shade(new THREE.Mesh(crateG, crateM)); c.position.set(x, 0.4, z); c.rotation.y = srr(0, 1); if (srnd() < 0.4) { const c2 = shade(new THREE.Mesh(crateG, crateM)); c2.position.set(x + 0.1, 1.2, z); c2.rotation.y = srr(0, 1); } }
+      else for (let b = 0; b < 2; b++) { const br = shade(new THREE.Mesh(barrelG, barrelM)); br.position.set(x + b * 0.65, 0.45, z); }
+    }
+  }
+  for (let i = 0; i < 90; i++) { const x = srr(-HX, HX), z = srr(-HZ, HZ); if (!free(x, z, 1)) continue; // rocks
+    const r = shade(new THREE.Mesh(new THREE.DodecahedronGeometry(srr(0.25, 0.6), 0), rockM)); r.position.set(x, 0.1, z); r.rotation.set(srr(0, 3), srr(0, 3), srr(0, 3)); r.scale.y = 0.6; }
+  for (const p of POINTS) for (let a = 0; a < 3; a++) { // sandbag arcs on each capture point
+    const a0 = a * TAU / 3 + srr(0, 1), x0 = p.x + Math.cos(a0) * 5.5, z0 = p.z + Math.sin(a0) * 5.5; if (!free(x0, z0, 1.2)) continue;
+    for (let k = -2; k <= 2; k++) for (let row = 0; row < 2; row++) { const aa = a0 + k * 0.16 + row * 0.08, b = shade(new THREE.Mesh(bagG, bagM)); b.position.set(p.x + Math.cos(aa) * 5.5, 0.16 + row * 0.3, p.z + Math.sin(aa) * 5.5); b.rotation.y = -aa + Math.PI / 2; }
+  }
+  // telephone poles with sagging wires along the main road
+  const poleM = new THREE.MeshLambertMaterial({ color: 0x5b4630 }), poleG = new THREE.CylinderGeometry(0.1, 0.13, 7, 6), armG = new THREE.BoxGeometry(1.4, 0.1, 0.1);
+  const wire = []; let prev = null;
+  for (let x = -76; x <= 76; x += 13) { const z = 3.4; if (!free(x, z, 0.4)) { prev = null; continue; }
+    const pl = shade(new THREE.Mesh(poleG, poleM)); pl.position.set(x, 3.5, z); const ar = shade(new THREE.Mesh(armG, poleM)); ar.position.set(x, 6.6, z); ar.rotation.y = Math.PI / 2;
+    if (prev != null) for (const dz of [-0.6, 0.6]) for (let k = 0; k < 8; k++) { const u0 = k / 8, u1 = (k + 1) / 8, y = u => 6.7 - Math.sin(Math.PI * u) * 0.6; wire.push(lerp(prev, x, u0), y(u0), z + dz, lerp(prev, x, u1), y(u1), z + dz); }
+    prev = x; }
+  const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3)); scene.add(new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x2a2a2a })));
+  // distant hills, softened by the fog
+  const hillM = new THREE.MeshLambertMaterial({ color: 0x6f8a5a, flatShading: true });
+  for (let i = 0; i < 22; i++) { const a = i / 22 * TAU + srr(0, 0.2), r = srr(190, 230), h = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6), hillM); h.position.set(Math.cos(a) * r * 1.2, -4, Math.sin(a) * r); h.scale.set(srr(40, 70), srr(14, 30), srr(30, 50)); scene.add(h); }
   // HQ flags + zone rings
   HQ.forEach((h, t) => {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 10), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.set(h.x, 5, h.z + 10); scene.add(pole);
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.6), new THREE.MeshLambertMaterial({ color: TEAMS[t].hex, side: THREE.DoubleSide })); fl.position.set(h.x + 1.3, 9, h.z + 10); scene.add(fl);
+    const fl = new THREE.Mesh(clothGeo(2.6, 1.6), new THREE.MeshLambertMaterial({ color: TEAMS[t].hex, side: THREE.DoubleSide })); fl.position.set(h.x + 0.1, 9, h.z + 10); fl.castShadow = true; scene.add(fl);
     const ring = new THREE.Mesh(new THREE.RingGeometry(h.r - 0.4, h.r, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: TEAMS[t].hex, transparent: true, opacity: 0.5 })); ring.position.set(h.x, 0.06, h.z); scene.add(ring);
     // sandbag ring around the HQ flag
     for (let k = 0; k < 14; k++) { const a = k / 14 * TAU; const sb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.45, 0.55), new THREE.MeshLambertMaterial({ color: 0xa8976c })); sb.position.set(h.x + Math.cos(a) * 2.2, 0.23, h.z + 10 + Math.sin(a) * 2.2); sb.rotation.y = -a; sb.castShadow = true; scene.add(sb); }
   });
 })();
 
+// clouds: soft sprites high above the field (hidden in the command view, where they would block the map)
+const cloudTex = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 128; const g = c.getContext('2d');
+  for (let i = 0; i < 14; i++) { const x = rnd(50, 206), y = rnd(45, 85), r = rnd(22, 48), gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(255,255,255,.9)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 256, 128); }
+  return new THREE.CanvasTexture(c); })();
+const clouds = [];
+for (let i = 0; i < 16; i++) { const c = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, opacity: rnd(0.6, 0.9), depthWrite: false, fog: false }));
+  c.position.set(rnd(-260, 260), rnd(70, 110), rnd(-220, 220)); c.scale.set(rnd(60, 110), rnd(25, 40), 1); scene.add(c); clouds.push(c); }
+
 // capture point visuals
 const pointVis = POINTS.map(p => {
   const g = new THREE.Group(); g.position.set(p.x, 0, p.z);
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, p.vp ? 8 : 6), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.y = p.vp ? 4 : 3; pole.castShadow = true; g.add(pole);
   const flagM = new THREE.MeshLambertMaterial({ color: 0xeeeeee, side: THREE.DoubleSide });
-  const flag = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.3), flagM); flag.position.set(1, p.vp ? 7.3 : 5.3, 0); g.add(flag);
+  const flag = new THREE.Mesh(clothGeo(2, 1.3), flagM); flag.position.set(0.08, p.vp ? 7.3 : 5.3, 0); flag.castShadow = true; g.add(flag);
   const ringM = new THREE.MeshBasicMaterial({ color: p.vp ? 0xffd24a : 0xffffff, transparent: true, opacity: 0.55 });
   const ring = new THREE.Mesh(new THREE.RingGeometry(CAP_R - 0.25, CAP_R, 48).rotateX(-Math.PI / 2), ringM); ring.position.y = 0.07; g.add(ring);
   scene.add(g);
@@ -365,6 +434,13 @@ const TR_MAX = 500, trPos = new Float32Array(TR_MAX * 6), trCol = new Float32Arr
 const trGeo = new THREE.BufferGeometry(); trGeo.setAttribute('position', new THREE.BufferAttribute(trPos, 3)); trGeo.setAttribute('color', new THREE.BufferAttribute(trCol, 3));
 const trLines = new THREE.LineSegments(trGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 })); trLines.frustumCulled = false; scene.add(trLines);
 let tracers = [];
+const dustTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 32; const g = c.getContext('2d'), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, 'rgba(255,255,255,.9)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 32, 32); return new THREE.CanvasTexture(c); })();
+const dusts = []; let dustI = 0;
+for (let i = 0; i < 70; i++) { const d = new THREE.Sprite(new THREE.SpriteMaterial({ map: dustTex, transparent: true, depthWrite: false })); d.visible = false; d.userData = { life: 0 }; scene.add(d); dusts.push(d); }
+function dust(x, y, z, vis, hitMan) { // a puff where a round lands: tan dirt, or a dark spray when it hits someone
+  if (!vis && mode === 'rts') return;
+  const d = dusts[dustI++ % dusts.length]; d.position.set(x, Math.max(0.15, y), z); d.material.color.setHex(hitMan ? 0x5a2a22 : 0xb8a27a); d.userData.life = d.userData.max = hitMan ? 0.25 : 0.55; d.userData.k = hitMan ? 0.4 : 0.7; d.visible = true;
+}
 function tracer(ax, ay, az, bx, by, bz, team, vis) {
   if (tracers.length >= TR_MAX) tracers.shift();
   tracers.push({ a: [ax, ay, az], b: [bx, by, bz], life: 0.07, c: team ? [1, 0.55, 0.35] : [1, 0.95, 0.6], vis });
@@ -482,7 +558,7 @@ function damage(t, dmg, src, explosive) {
 function kill(s) {
   s.alive = false; s.hp = 0; s.deadT = 0; s.tgt = null;
   if (s.vehicle) { s.mesh.rotation.z = 0.15; s.bodyM.color.setHex(0x2b2723); s.driver.visible = false; s.turret.visible = false; fireball(s.x, s.z, 1.6, true); snd('boom', s.x, s.z); }
-  else { s.mesh.rotation.x = -Math.PI / 2; s.mesh.position.y = 0.2; }
+  else s.fallDir = Math.random() < 0.7 ? -1 : 1; // keels over backwards (usually) over the next third of a second
   s.ring.visible = false; s.mesh.visible = true;
   if (s.isPlayer) playerDied();
   if (s.officer && !s.isPlayer) { P.officerDown = 6; }
@@ -521,7 +597,8 @@ function aiFire(s, t, w) {
   const fy = s.vehicle ? s.tyaw : s.yaw, reach = s.vehicle ? 1.0 : 0.85;
   const mz = s.vehicle ? 2.0 : s.w === 'hmg' && s.sq && s.sq.setupT >= w.setup ? 1.15 : 1.27;
   const ex = s.x + Math.sin(fy) * reach + (s.vehicle ? -Math.sin(s.yaw) * 0.9 : 0), ez = s.z + Math.cos(fy) * reach + (s.vehicle ? -Math.cos(s.yaw) * 0.9 : 0);
-  tracer(ex, mz, ez, t.x + ox, hit ? 1.1 : rnd(0.1, 1.8), t.z + oz, s.team, vis);
+  const ty = hit ? 1.1 : rnd(0, 1.2); tracer(ex, mz, ez, t.x + ox, ty, t.z + oz, s.team, vis);
+  if (Math.random() < 0.6) dust(t.x + ox, hit ? 1.1 : 0.1, t.z + oz, vis || G.vis[0].has(t) || t.team === 0, hit);
   flash(ex, mz, ez, s.w === 'hmg' || s.vehicle ? 0.9 : 0.6, vis);
   s.lastCombat = G.t;
   snd(t.isPlayer && d < 10 ? 'me' : 'shot', s.x, s.z);
@@ -819,6 +896,7 @@ function playerFire() {
     const mx0 = ray.o.x + right.x * 0.2 + ray.d.x * 0.8, my0 = ray.o.y - 0.15 + ray.d.y * 0.8, mz0 = ray.o.z + right.z * 0.2 + ray.d.z * 0.8;
     tracer(mx0, my0, mz0, ray.o.x + ray.d.x * best, ray.o.y + ray.d.y * best, ray.o.z + ray.d.z * best, 0, true);
     flash(mx0, my0, mz0, 0.22, true);
+    dust(ray.o.x + ray.d.x * best, ray.o.y + ray.d.y * best, ray.o.z + ray.d.z * best, true, !!hitS);
     if (hitS) { damage(hitS, w.dmg * (best > w.range * 1.6 ? 0.6 : 1), e); if (hitS.sq) hitS.sq.supp = Math.min(2.5, hitS.sq.supp + w.supp * 2); }
     else for (const s of G.soldiers) if (s.alive && s.team === 1 && s.sq && dd2(s.x, s.z, ray.o.x + ray.d.x * best, ray.o.z + ray.d.z * best) < 9) s.sq.supp = Math.min(2.5, s.sq.supp + w.supp);
     snd('me', e.x, e.z);
@@ -1190,6 +1268,7 @@ function gameOver(win) { G.over = win ? 'win' : 'lose'; if (document.pointerLock
 function syncMeshes(dt) {
   for (const s of G.soldiers) {
     const m = s.mesh;
+    if (!s.alive && !s.vehicle) { const k = Math.min(1, s.deadT / 0.35), e = k * k; m.rotation.x = s.fallDir * Math.PI / 2 * e; m.position.y = 0.2 * e; if (s.legs) s.legs[0].rotation.x = s.legs[1].rotation.x = 0; }
     if (!s.alive) { s.deadT += dt; if (s.deadT > 20) { unitsG.remove(m); unitsG.remove(s.ring); s.gone = true; } else m.visible = mode === 'fps' || s.team === 0 || G.vis[0].has(s); continue; }
     m.position.set(s.x, 0, s.z); m.rotation.y = s.yaw; m.scale.setScalar(mode === 'rts' ? (s.vehicle ? 1.25 : 1.5) : 1); // bigger figures from the command view
     m.visible = !s.inactive && !(s.isPlayer && mode === 'fps' && !s.vehicle) && (mode === 'fps' || s.team === 0 || G.vis[0].has(s));
@@ -1213,11 +1292,13 @@ function syncMeshes(dt) {
   smokes = smokes.filter(sm => { sm.life -= dt; const u = 1 - sm.life / sm.max; sm.m.position.y += sm.vy * dt; sm.m.scale.setScalar(sm.k * (0.8 + u * 2.6)); sm.m.material.opacity = 0.55 * Math.max(0, sm.life / sm.max); if (sm.life <= 0) scene.remove(sm.m); return sm.life > 0; });
   for (const f of flashes) if (f.visible) { f.userData.life -= dt; if (f.userData.life <= 0 || (mode === 'rts' && !f.userData.vis)) f.visible = false; }
   drawWaypoints();
+  WIND.value += dt; waveCloth(WIND.value);
+  for (const c of clouds) { c.visible = mode === 'fps'; c.position.x += dt * 2.5; if (c.position.x > 280) c.position.x = -280; }
+  for (const d of dusts) if (d.visible) { const u = d.userData; u.life -= dt; const k = 1 - u.life / u.max; d.scale.setScalar(u.k * (0.5 + k * 2)); d.material.opacity = 0.8 * (1 - k); d.position.y += dt * 0.6; if (u.life <= 0) d.visible = false; }
   markers = markers.filter(m => { m.life -= dt; m.m.material.opacity = m.life; m.m.visible = mode === 'rts'; if (m.life <= 0) scene.remove(m.m); return m.life > 0; });
   // capture flags + labels
   G.points.forEach((p, i) => {
     const v = pointVis[i]; v.flagM.color.setHex(p.own === 0 ? TEAMS[0].hex : p.own === 1 ? TEAMS[1].hex : 0xeeeeee);
-    v.g.children[1].rotation.y = Math.sin(G.t * 2 + i) * 0.25;
     if (mode === 'rts') {
       const s = toScreen(p.x, p.vp ? 8.5 : 6.5, p.z), col = p.own === 0 ? TEAMS[0].css : p.own === 1 ? TEAMS[1].css : '#eee';
       v.lbl.style.display = s.ok ? '' : 'none'; v.lbl.style.left = s.x + 'px'; v.lbl.style.top = s.y + 'px';
