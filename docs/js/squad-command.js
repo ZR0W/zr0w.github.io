@@ -1,0 +1,1111 @@
+// Squad Command: a single-player prototype of a co-op RTS / first-person shooter (three.js r128, global build).
+//
+// You are both the commander and an officer on the ground. In COMMAND mode (top-down) you spend manpower on
+// three squad types (Riflemen, HMG team, Mortar team), select them and give orders (move, attack-move, attack a
+// squad, stop, retreat, reinforce). Manpower ticks up faster the more sectors you hold; holding more of the three
+// victory points (★) than the enemy drains its tickets. In FIELD mode you are the officer in first person: no
+// minimap, no unit radar, just a paper map of the terrain (M). Walk up to one of your squads and press E to join
+// it — you take that squad's weapon (rifle/SMG, the HMG, the mortar) and the rest follow you. E again leaves the
+// squad and hands it back to the commander. To return to COMMAND you must walk back into the HQ zone (Tab).
+// Tall grass gives cover (enemies hit you less often); low walls do too. Tall buildings block line of sight.
+// Everything is one IIFE, no build step.
+(function () {
+'use strict';
+const msg = document.getElementById('msg');
+if (!window.THREE) { msg.textContent = 'Could not load the 3D engine. Check your connection and reload.'; return; }
+msg.remove();
+const $ = id => document.getElementById(id);
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v, rnd = (a, b) => a + Math.random() * (b - a), lerp = (a, b, t) => a + (b - a) * t;
+const wrapA = a => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
+const turn = (a, b, m) => a + clamp(wrapA(b - a), -m, m);
+const dd2 = (ax, az, bx, bz) => (ax - bx) ** 2 + (az - bz) ** 2;
+
+// ---------- definitions ----------
+const MW = 200, MH = 140, HX = MW / 2, HZ = MH / 2;
+const TEAMS = [
+  { name: 'Allies', css: '#5aa0ff', hex: 0x4d8fe8, dark: 0x2b4e7d },
+  { name: 'Axis', css: '#ff6a55', hex: 0xc9503e, dark: 0x6e2a21 },
+];
+const HQ = [{ x: -86, z: 0, r: 16 }, { x: 86, z: 0, r: 16 }];
+const TYPES = {
+  rifle:  { name: 'Riflemen',    short: 'RIF', cost: 240, build: 12, men: 5, hp: 100, speed: 4.3, weapon: 'rifle' },
+  hmg:    { name: 'HMG Team',    short: 'HMG', cost: 280, build: 15, men: 3, hp: 85,  speed: 3.5, weapon: 'rifle', heavy: 'hmg' },
+  mortar: { name: 'Mortar Team', short: 'MOR', cost: 300, build: 17, men: 3, hp: 85,  speed: 3.5, weapon: 'rifle', heavy: 'mortar' },
+};
+// range/dmg/rof/acc/supp drive AI shooting; spread/kick/auto/mag/reload drive the player's own gun
+const WEAP = {
+  pistol: { name: 'Service pistol', range: 22, dmg: 20, rof: 3,   acc: 0.5,  mag: 8,   reload: 1.4, spread: 0.018, kick: 0.025, auto: false, supp: 0.02 },
+  rifle:  { name: 'Rifle',          range: 38, dmg: 40, rof: 0.8, acc: 0.55, mag: 5,   reload: 2.2, spread: 0.003, kick: 0.05,  auto: false, supp: 0.04 },
+  smg:    { name: 'Submachine gun', range: 20, dmg: 14, rof: 10,  acc: 0.5,  mag: 30,  reload: 2.0, spread: 0.03,  kick: 0.012, auto: true,  supp: 0.03 },
+  hmg:    { name: 'Heavy MG',       range: 48, dmg: 16, rof: 9,   acc: 0.38, mag: 100, reload: 4.5, spread: 0.012, kick: 0.006, auto: true,  supp: 0.13, setup: 2.2 },
+  mortar: { name: 'Mortar',         range: 75, min: 14, dmg: 95, radius: 5.5, rof: 0.3, mag: 1, reload: 3.0, kick: 0.08, auto: false, setup: 2 },
+};
+const SIGHT = 38, CAP_R = 9, POP = 8, MOVE_SUPP = 1;
+const POINTS = [
+  { x: -52, z: -42, name: 'Farm' }, { x: -52, z: 42, name: 'Mill' },
+  { x: 0, z: 0, name: 'Crossroads', vp: 1 }, { x: 0, z: -50, name: 'Quarry', vp: 1 }, { x: 0, z: 50, name: 'Chapel', vp: 1 },
+  { x: 52, z: -42, name: 'Orchard' }, { x: 52, z: 42, name: 'Depot' },
+];
+// [x, z, width, depth, height]; height < 2.5 is a low wall: blocks movement, not sight, and gives cover next to it
+const BUILDINGS = [
+  [-94, 0, 7, 14, 6], [94, 0, 7, 14, 6],
+  [-11, -9, 8, 6, 5], [11, 9, 8, 6, 5], [-9, 12, 10, 1.2, 1.4], [9, -12, 10, 1.2, 1.4], [13, -3, 1.2, 8, 1.4], [-13, 3, 1.2, 8, 1.4],
+  [-9, -55, 9, 6, 5], [9, -44, 6, 6, 4], [9, 55, 9, 6, 5], [-9, 44, 6, 6, 4],
+  [-60, -32, 8, 5, 4], [-42, -48, 1.2, 10, 1.4], [-60, 32, 8, 5, 4], [-42, 48, 1.2, 10, 1.4],
+  [60, 32, 8, 5, 4], [42, 48, 1.2, 10, 1.4], [60, -32, 8, 5, 4], [42, -48, 1.2, 10, 1.4],
+  [-28, 0, 1.2, 16, 1.4], [28, 0, 1.2, 16, 1.4], [-26, -62, 14, 1.2, 1.4], [26, 62, 14, 1.2, 1.4], [-26, 62, 14, 1.2, 1.4], [26, -62, 14, 1.2, 1.4],
+  [-34, 30, 5, 5, 4], [34, -30, 5, 5, 4], [-70, 18, 6, 4, 4], [70, -18, 6, 4, 4],
+];
+// tall-grass ellipses [x, z, rx, rz]
+const GRASS = [
+  [-35, -18, 12, 8], [35, 18, 12, 8], [-35, 18, 10, 7], [35, -18, 10, 7], [-16, -34, 10, 9], [16, 34, 10, 9],
+  [-16, 34, 9, 9], [16, -34, 9, 9], [-72, -50, 12, 10], [72, 50, 12, 10], [-72, 50, 12, 10], [72, -50, 12, 10],
+  [0, -26, 14, 5], [0, 26, 14, 5], [-62, 0, 5, 13], [62, 0, 5, 13], [-46, -60, 8, 6], [46, 60, 8, 6], [46, -60, 8, 6], [-46, 60, 8, 6],
+];
+const OBS = BUILDINGS.map(([x, z, w, d, h]) => ({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2, h, low: h < 2.5 }));
+
+// ---------- geometry queries ----------
+function segBox(ax, az, bx, bz, o, inf) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  const ax_ = [[ax, dx, o.x0 - inf, o.x1 + inf], [az, dz, o.z0 - inf, o.z1 + inf]];
+  for (const [a, d, lo, hi] of ax_) {
+    if (Math.abs(d) < 1e-9) { if (a < lo || a > hi) return false; }
+    else { let ta = (lo - a) / d, tb = (hi - a) / d; if (ta > tb) [ta, tb] = [tb, ta]; t0 = Math.max(t0, ta); t1 = Math.min(t1, tb); if (t0 > t1) return false; }
+  }
+  return true;
+}
+const los = (ax, az, bx, bz) => { for (const o of OBS) if (!o.low && segBox(ax, az, bx, bz, o, 0)) return false; return true; };
+const clearPath = (ax, az, bx, bz) => { for (const o of OBS) if (segBox(ax, az, bx, bz, o, 0.8)) return false; return true; };
+const inGrass = (x, z) => GRASS.some(([gx, gz, rx, rz]) => ((x - gx) / rx) ** 2 + ((z - gz) / rz) ** 2 < 1);
+const nearLow = (x, z) => OBS.some(o => o.low && x > o.x0 - 1.6 && x < o.x1 + 1.6 && z > o.z0 - 1.6 && z < o.z1 + 1.6);
+const cover = (x, z) => inGrass(x, z) ? 'grass' : nearLow(x, z) ? 'wall' : null;
+function pushOut(e, r) {
+  for (const o of OBS) {
+    if (e.x > o.x0 - r && e.x < o.x1 + r && e.z > o.z0 - r && e.z < o.z1 + r) {
+      const pl = e.x - (o.x0 - r), pr = o.x1 + r - e.x, pu = e.z - (o.z0 - r), pd = o.z1 + r - e.z, m = Math.min(pl, pr, pu, pd);
+      if (m === pl) e.x -= pl; else if (m === pr) e.x += pr; else if (m === pu) e.z -= pu; else e.z += pd;
+    }
+  }
+  e.x = clamp(e.x, -HX + 1, HX - 1); e.z = clamp(e.z, -HZ + 1, HZ - 1);
+}
+
+// ---------- path finding: A* on a 2 m grid, then string-pulled ----------
+const CELL = 2, GW = MW / CELL, GH = MH / CELL, blk = new Uint8Array(GW * GH);
+for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
+  const x = -HX + (i + 0.5) * CELL, z = -HZ + (j + 0.5) * CELL;
+  for (const o of OBS) if (x > o.x0 - 0.9 && x < o.x1 + 0.9 && z > o.z0 - 0.9 && z < o.z1 + 0.9) blk[i + j * GW] = 1;
+}
+const cellOf = (x, z) => clamp(Math.floor((x + HX) / CELL), 0, GW - 1) + clamp(Math.floor((z + HZ) / CELL), 0, GH - 1) * GW;
+const cellPt = c => ({ x: -HX + ((c % GW) + 0.5) * CELL, z: -HZ + (Math.floor(c / GW) + 0.5) * CELL });
+function freeNear(c) {
+  if (!blk[c]) return c;
+  const ci = c % GW, cj = Math.floor(c / GW);
+  for (let r = 1; r < 12; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+    const i = ci + di, j = cj + dj; if (i < 0 || j < 0 || i >= GW || j >= GH) continue;
+    if (!blk[i + j * GW]) return i + j * GW;
+  }
+  return c;
+}
+const gS = new Float32Array(GW * GH), from = new Int32Array(GW * GH), stamp = new Int32Array(GW * GH); let stampN = 0;
+function findPath(sx, sz, tx, tz) {
+  if (clearPath(sx, sz, tx, tz)) return [{ x: tx, z: tz }];
+  const s = freeNear(cellOf(sx, sz)), t = freeNear(cellOf(tx, tz));
+  stampN++;
+  const heap = [], push = (f, c) => { heap.push([f, c]); let i = heap.length - 1; while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  const tp = cellPt(t), h = c => { const p = cellPt(c); return Math.hypot(p.x - tp.x, p.z - tp.z); };
+  gS[s] = 0; from[s] = -1; stamp[s] = stampN; push(h(s), s);
+  let found = false, n = 0;
+  while (heap.length && n++ < 8000) {
+    const [, c] = pop(); if (c === t) { found = true; break; }
+    const ci = c % GW, cj = Math.floor(c / GW);
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue; const i = ci + di, j = cj + dj; if (i < 0 || j < 0 || i >= GW || j >= GH) continue;
+      const nc = i + j * GW; if (blk[nc]) continue;
+      if (di && dj && (blk[ci + di + cj * GW] || blk[ci + (cj + dj) * GW])) continue;
+      const g = gS[c] + (di && dj ? 2.83 : 2);
+      if (stamp[nc] !== stampN || g < gS[nc]) { stamp[nc] = stampN; gS[nc] = g; from[nc] = c; push(g + h(nc), nc); }
+    }
+  }
+  if (!found) return [{ x: tx, z: tz }];
+  const cells = []; for (let c = t; c !== -1; c = from[c]) cells.push(c);
+  cells.reverse();
+  const pts = cells.map(cellPt);
+  if (!blk[cellOf(tx, tz)]) pts.push({ x: tx, z: tz });
+  const out = []; let cur = { x: sx, z: sz }, i = 0;
+  while (i < pts.length) {
+    let j = pts.length - 1; while (j > i && !clearPath(cur.x, cur.z, pts[j].x, pts[j].z)) j--;
+    out.push(pts[j]); cur = pts[j]; i = j + 1;
+  }
+  return out;
+}
+
+// ---------- renderer & scene ----------
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const SKY = 0xa9c4d2; scene.background = new THREE.Color(SKY);
+const fpsFog = new THREE.Fog(SKY, 50, 190);
+const rtsCam = new THREE.PerspectiveCamera(45, 1, 1, 900);
+const fpsCam = new THREE.PerspectiveCamera(75, 1, 0.05, 700); fpsCam.rotation.order = 'YXZ'; scene.add(fpsCam);
+scene.add(new THREE.HemisphereLight(0xe6f2ff, 0x50603a, 0.55));
+const sun = new THREE.DirectionalLight(0xfff4dd, 0.55); sun.position.set(-60, 120, 40); scene.add(sun);
+
+// ground texture (5 px per metre): plains, roads, tall grass, footprints
+const GPX = 5, gcv = document.createElement('canvas'); gcv.width = MW * GPX; gcv.height = MH * GPX;
+const wx = x => (x + HX) * GPX, wz = z => (z + HZ) * GPX;
+(function drawGround() {
+  const g = gcv.getContext('2d');
+  g.fillStyle = '#a7aa6f'; g.fillRect(0, 0, gcv.width, gcv.height);
+  for (let i = 0; i < 9000; i++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(120,125,70,.25)' : 'rgba(200,195,140,.22)'; g.fillRect(Math.random() * gcv.width, Math.random() * gcv.height, rnd(2, 7), rnd(2, 7)); }
+  g.strokeStyle = '#bba57a'; g.lineWidth = 4 * GPX; g.lineCap = g.lineJoin = 'round';
+  for (const road of [[[-86, 0], [-52, -42], [0, -50], [52, -42], [86, 0]], [[-86, 0], [-52, 42], [0, 50], [52, 42], [86, 0]], [[-86, 0], [0, 0], [86, 0]], [[0, -50], [0, 50]]]) {
+    g.beginPath(); road.forEach(([x, z], i) => i ? g.lineTo(wx(x), wz(z)) : g.moveTo(wx(x), wz(z))); g.stroke();
+  }
+  for (const [x, z, rx, rz] of GRASS) {
+    g.fillStyle = '#5c7f37'; g.beginPath(); g.ellipse(wx(x), wz(z), rx * GPX, rz * GPX, 0, 0, TAU); g.fill();
+    for (let i = 0; i < rx * rz * 6; i++) {
+      const a = Math.random() * TAU, r = Math.sqrt(Math.random());
+      g.fillStyle = Math.random() < 0.5 ? '#46672a' : '#6f9446'; g.fillRect(wx(x + Math.cos(a) * r * rx), wz(z + Math.sin(a) * r * rz), 3, 6);
+    }
+  }
+  g.fillStyle = 'rgba(60,55,45,.5)';
+  for (const o of OBS) g.fillRect(wx(o.x0) - 4, wz(o.z0) - 4, (o.x1 - o.x0) * GPX + 8, (o.z1 - o.z0) * GPX + 8);
+})();
+const groundTex = new THREE.CanvasTexture(gcv); groundTex.anisotropy = 8;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(MW, MH).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: groundTex }));
+scene.add(ground);
+const outer = new THREE.Mesh(new THREE.PlaneGeometry(1400, 1400).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x8f955c }));
+outer.position.y = -0.05; scene.add(outer);
+
+// territory overlay (command view only): each pixel belongs to the nearest point/HQ
+const tcv = document.createElement('canvas'); tcv.width = MW; tcv.height = MH;
+const terrTex = new THREE.CanvasTexture(tcv);
+const terr = new THREE.Mesh(new THREE.PlaneGeometry(MW, MH).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: terrTex, transparent: true, depthWrite: false }));
+terr.position.y = 0.04; scene.add(terr);
+const sectorOf = new Int8Array(MW * MH);
+const SECT = POINTS.map(p => ({ x: p.x, z: p.z })).concat(HQ.map(h => ({ x: h.x, z: h.z })));
+for (let j = 0; j < MH; j++) for (let i = 0; i < MW; i++) {
+  const x = i - HX + 0.5, z = j - HZ + 0.5; let b = 0, bd = 1e9;
+  SECT.forEach((s, k) => { const d = dd2(x, z, s.x, s.z) * (k >= POINTS.length ? 1.6 : 1); if (d < bd) { bd = d; b = k; } });
+  sectorOf[i + j * MW] = b;
+}
+function drawTerritory() {
+  const g = tcv.getContext('2d'), im = g.createImageData(MW, MH), d = im.data;
+  const ownOf = k => k >= POINTS.length ? k - POINTS.length : G.points[k].own;
+  for (let j = 0; j < MH; j++) for (let i = 0; i < MW; i++) {
+    const k = sectorOf[i + j * MW], o = ownOf(k), p = (i + j * MW) * 4;
+    const edge = (i + 1 < MW && sectorOf[i + 1 + j * MW] !== k) || (j + 1 < MH && sectorOf[i + (j + 1) * MW] !== k);
+    if (edge) { d[p] = d[p + 1] = d[p + 2] = 245; d[p + 3] = 150; continue; }
+    if (o === 0) { d[p] = 70; d[p + 1] = 140; d[p + 2] = 255; d[p + 3] = 55; }
+    else if (o === 1) { d[p] = 255; d[p + 1] = 90; d[p + 2] = 70; d[p + 3] = 55; }
+  }
+  g.putImageData(im, 0, 0); terrTex.needsUpdate = true;
+}
+
+// tall-grass tufts (instanced) and buildings
+(function decor() {
+  const pts = [];
+  for (const [x, z, rx, rz] of GRASS) for (let i = 0; i < rx * rz * 1.6; i++) { const a = Math.random() * TAU, r = Math.sqrt(Math.random()); pts.push([x + Math.cos(a) * r * rx, z + Math.sin(a) * r * rz]); }
+  const im = new THREE.InstancedMesh(new THREE.ConeGeometry(0.22, 1.1, 4), new THREE.MeshLambertMaterial({ color: 0x5f8a36 }), pts.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+  pts.forEach(([x, z], i) => { const k = rnd(0.7, 1.4); s.set(k, k * rnd(0.8, 1.3), k); q.setFromAxisAngle(new THREE.Vector3(rnd(-1, 1), 0, rnd(-1, 1)).normalize(), rnd(0, 0.35)); m.compose(new THREE.Vector3(x, 0.45 * s.y, z), q, s); im.setMatrixAt(i, m); });
+  scene.add(im);
+  const wallM = new THREE.MeshLambertMaterial({ color: 0xc9bc9c }), roofM = new THREE.MeshLambertMaterial({ color: 0x8a4b36 }), lowM = new THREE.MeshLambertMaterial({ color: 0x9a948a });
+  for (const o of OBS) {
+    const w = o.x1 - o.x0, d = o.z1 - o.z0;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, o.h, d), o.low ? lowM : wallM); b.position.set((o.x0 + o.x1) / 2, o.h / 2, (o.z0 + o.z1) / 2); scene.add(b);
+    if (!o.low) { const r = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.5, d + 0.6), roofM); r.position.set(b.position.x, o.h + 0.25, b.position.z); scene.add(r); }
+  }
+  // HQ flags + zone rings
+  HQ.forEach((h, t) => {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 10), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.set(h.x, 5, h.z + 10); scene.add(pole);
+    const fl = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.6), new THREE.MeshLambertMaterial({ color: TEAMS[t].hex, side: THREE.DoubleSide })); fl.position.set(h.x + 1.3, 9, h.z + 10); scene.add(fl);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(h.r - 0.4, h.r, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: TEAMS[t].hex, transparent: true, opacity: 0.5 })); ring.position.set(h.x, 0.06, h.z); scene.add(ring);
+  });
+})();
+
+// capture point visuals
+const pointVis = POINTS.map(p => {
+  const g = new THREE.Group(); g.position.set(p.x, 0, p.z);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, p.vp ? 8 : 6), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.y = p.vp ? 4 : 3; g.add(pole);
+  const flagM = new THREE.MeshLambertMaterial({ color: 0xeeeeee, side: THREE.DoubleSide });
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.3), flagM); flag.position.set(1, p.vp ? 7.3 : 5.3, 0); g.add(flag);
+  const ringM = new THREE.MeshBasicMaterial({ color: p.vp ? 0xffd24a : 0xffffff, transparent: true, opacity: 0.55 });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(CAP_R - 0.25, CAP_R, 48).rotateX(-Math.PI / 2), ringM); ring.position.y = 0.07; g.add(ring);
+  scene.add(g);
+  const lbl = document.createElement('div'); lbl.className = 'plbl'; $('labels').appendChild(lbl);
+  return { g, flagM, lbl };
+});
+
+// ---------- unit meshes ----------
+const GEO = {
+  legs: new THREE.BoxGeometry(0.42, 0.85, 0.28), body: new THREE.BoxGeometry(0.52, 0.72, 0.32), head: new THREE.SphereGeometry(0.15, 8, 6),
+  helm: new THREE.SphereGeometry(0.2, 10, 6, 0, TAU, 0, Math.PI / 2), cap: new THREE.CylinderGeometry(0.2, 0.18, 0.14, 10),
+  gun: new THREE.BoxGeometry(0.07, 0.07, 0.9), hmg: new THREE.BoxGeometry(0.13, 0.15, 1.2), leg3: new THREE.CylinderGeometry(0.025, 0.025, 0.9),
+  tube: new THREE.CylinderGeometry(0.07, 0.08, 1.05, 8), ring: new THREE.RingGeometry(0.5, 0.65, 18).rotateX(-Math.PI / 2),
+};
+const MAT = {
+  skin: new THREE.MeshLambertMaterial({ color: 0xd9a77c }), gun: new THREE.MeshLambertMaterial({ color: 0x2c2c2c }), gold: new THREE.MeshLambertMaterial({ color: 0xe0b83a }),
+  team: TEAMS.map(t => new THREE.MeshLambertMaterial({ color: t.hex })), dark: TEAMS.map(t => new THREE.MeshLambertMaterial({ color: t.dark })),
+  sel: new THREE.MeshBasicMaterial({ color: 0x9cff8a, transparent: true, opacity: 0.85, depthWrite: false }),
+  offRing: new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.9, depthWrite: false }),
+};
+const unitsG = new THREE.Group(); scene.add(unitsG);
+function makeMan(s) {
+  const g = new THREE.Group(), t = s.team;
+  const legs = new THREE.Mesh(GEO.legs, MAT.dark[t]); legs.position.y = 0.43; g.add(legs);
+  const body = new THREE.Mesh(GEO.body, s.officer ? MAT.dark[t] : MAT.team[t]); body.position.y = 1.2; g.add(body);
+  const head = new THREE.Mesh(GEO.head, MAT.skin); head.position.y = 1.7; g.add(head);
+  const hat = new THREE.Mesh(s.officer ? GEO.cap : GEO.helm, s.officer ? MAT.gold : MAT.dark[t]); hat.position.y = s.officer ? 1.86 : 1.74; g.add(hat);
+  const gun = new THREE.Group(); g.add(gun);
+  unitsG.add(g);
+  const ring = new THREE.Mesh(GEO.ring, s.officer ? MAT.offRing : MAT.sel); ring.visible = false; ring.renderOrder = 2; unitsG.add(ring);
+  s.mesh = g; s.gunG = gun; s.ring = ring; setGun(s);
+}
+function setGun(s) {
+  const g = s.gunG; while (g.children.length) g.remove(g.children[0]);
+  if (s.w === 'hmg') {
+    const b = new THREE.Mesh(GEO.hmg, MAT.gun); b.position.set(0.22, 1.1, 0.35); g.add(b);
+    s.tripod = new THREE.Group();
+    for (let k = 0; k < 3; k++) { const l = new THREE.Mesh(GEO.leg3, MAT.gun); const a = k * TAU / 3; l.position.set(Math.sin(a) * 0.3, 0.4, 0.9 + Math.cos(a) * 0.3); l.rotation.set(Math.cos(a) * 0.4, 0, -Math.sin(a) * 0.4); s.tripod.add(l); }
+    const b2 = new THREE.Mesh(GEO.hmg, MAT.gun); b2.position.set(0, 0.85, 1.1); s.tripod.add(b2);
+    s.tripod.visible = false; g.add(s.tripod);
+  } else if (s.w === 'mortar') {
+    const t = new THREE.Mesh(GEO.tube, MAT.gun); t.position.set(0, 1.25, -0.25); t.rotation.x = 0.2; g.add(t); s.tube = t;
+  } else {
+    const b = new THREE.Mesh(GEO.gun, MAT.gun); b.position.set(0.22, 1.15, 0.3); if (s.w === 'pistol') b.scale.z = 0.35; g.add(b);
+  }
+}
+
+// tracers (one dynamic LineSegments), shells, explosions, move markers
+const TR_MAX = 500, trPos = new Float32Array(TR_MAX * 6), trCol = new Float32Array(TR_MAX * 6);
+const trGeo = new THREE.BufferGeometry(); trGeo.setAttribute('position', new THREE.BufferAttribute(trPos, 3)); trGeo.setAttribute('color', new THREE.BufferAttribute(trCol, 3));
+const trLines = new THREE.LineSegments(trGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 })); trLines.frustumCulled = false; scene.add(trLines);
+let tracers = [];
+function tracer(ax, ay, az, bx, by, bz, team, vis) {
+  if (tracers.length >= TR_MAX) tracers.shift();
+  tracers.push({ a: [ax, ay, az], b: [bx, by, bz], life: 0.07, c: team ? [1, 0.55, 0.35] : [1, 0.95, 0.6], vis });
+}
+const shellGeo = new THREE.SphereGeometry(0.18, 6, 4), boomGeo = new THREE.SphereGeometry(1, 12, 8);
+let shells = [], booms = [], markers = [];
+function marker(x, z, color) {
+  const m = new THREE.Mesh(new THREE.RingGeometry(0.6, 1.0, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
+  m.position.set(x, 0.1, z); scene.add(m); markers.push({ m, life: 0.8 });
+}
+
+// ---------- sound (tiny WebAudio synth) ----------
+let AC = null, noiseBuf = null, sndCount = 0;
+function audioInit() {
+  if (AC) return; try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+  noiseBuf = AC.createBuffer(1, AC.sampleRate * 1.2, AC.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function snd(kind, x, z) {
+  if (!AC || sndCount > 14) return;
+  const lp = listener(), dist = Math.hypot(x - lp.x, z - lp.z), near = kind === 'me';
+  let vol = near ? 0.35 : 0.5 / (1 + dist / 12); if (vol < 0.01) return;
+  sndCount++; setTimeout(() => sndCount--, 90);
+  const src = AC.createBufferSource(); src.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(), g = AC.createGain(), t = AC.currentTime;
+  const len = kind === 'boom' ? 1.0 : kind === 'thump' ? 0.25 : 0.12;
+  f.type = 'lowpass'; f.frequency.value = kind === 'boom' ? 400 : kind === 'thump' ? 250 : near ? 2600 : 1800 - Math.min(1400, dist * 12);
+  if (kind === 'boom') vol *= 2.2;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  src.connect(f); f.connect(g); g.connect(AC.destination); src.start(t, Math.random() * 0.5, len + 0.05);
+}
+const listener = () => mode === 'fps' && P.ent ? P.ent : { x: cam.x, z: cam.z };
+
+// ---------- game state ----------
+let G, mode = 'rts', paused = true, started = false;
+const cam = { x: -50, z: 0, h: 95 };
+const P = { ent: null, officer: null, yaw: Math.PI / 2, pitch: 0, wpn: 'pistol', ammo: {}, cd: 0, rel: 0, ads: 0, set: 0, setting: false, setDir: 0,
+  dead: false, respawn: 0, mdown: false, trig: false, rmb: false, kick: 0, bob: 0, flash: 0, hitm: 0, mapOpen: false };
+
+function newGame() {
+  while (unitsG.children.length) unitsG.remove(unitsG.children[0]);
+  for (const s of shells) scene.remove(s.mesh); for (const b of booms) scene.remove(b.m); for (const m of markers) scene.remove(m.m);
+  shells = []; booms = []; markers = []; tracers = [];
+  G = { t: 0, sid: 1, teams: [0, 1].map(() => ({ mp: 400, queue: [], prodT: 0, tickets: 300, aiT: 1, hqCd: 0 })), squads: [], soldiers: [],
+    points: POINTS.map(p => ({ ...p, own: -1, prog: 0 })), vis: [new Set(), new Set()], visT: 0, over: null, sel: [], pending: null, uiT: 0 };
+  P.officer = mkSoldier(0, null, 'pistol', 100, HQ[0].x + 2, HQ[0].z + 4); P.officer.officer = true;
+  P.officer.mesh.parent.remove(P.officer.mesh); P.officer.ring.parent.remove(P.officer.ring); makeMan(P.officer);
+  P.ent = P.officer; P.wpn = 'pistol'; P.dead = false; P.set = 0; P.setting = false; P.ammo = {}; refill();
+  // each side starts with one rifle squad near its HQ
+  spawnSquad(0, 'rifle', HQ[0].x + 12, 0); spawnSquad(1, 'rifle', HQ[1].x - 12, 0);
+  cam.x = -50; cam.z = 0; cam.h = 95; drawTerritory();
+  setMode('rts', true);
+}
+function mkSoldier(team, sq, w, hp, x, z) {
+  const s = { id: G.sid++, team, sq, w, hp, maxhp: hp, x, z, yaw: team ? -Math.PI / 2 : Math.PI / 2, cd: rnd(0, 1), ammo: WEAP[w].mag, rel: 0, tgt: null, rt: rnd(0, 0.4), alive: true, deadT: 0, moving: false, isPlayer: false, inactive: false };
+  makeMan(s); G.soldiers.push(s); return s;
+}
+function spawnSquad(team, type, x, z) {
+  const T = TYPES[type];
+  const sq = { id: G.sid++, team, type, men: [], cx: x, cz: z, px: x, pz: z, face: team ? -Math.PI / 2 : Math.PI / 2, order: { k: 'idle' }, path: [], setupT: 0, supp: 0, player: false, mortarCd: 3, repath: 0, moving: false, alive: true, mtgt: null };
+  for (let i = 0; i < T.men; i++) sq.men.push(mkSoldier(team, sq, i === 0 && T.heavy ? T.heavy : T.weapon, T.hp, x + rnd(-2, 2), z + rnd(-2, 2)));
+  G.squads.push(sq); return sq;
+}
+const aliveMen = sq => sq.men.filter(m => m.alive);
+const inHQ = (x, z, t) => dd2(x, z, HQ[t].x, HQ[t].z) < HQ[t].r * HQ[t].r;
+function order(sq, k, x, z, tsq) {
+  if (sq.player) return;
+  if (k === 'stop') { sq.order = { k: 'idle' }; sq.path = []; return; }
+  if (k === 'retreat') { x = HQ[sq.team].x + (sq.team ? -6 : 6) + rnd(-4, 4); z = HQ[sq.team].z + rnd(-8, 8); }
+  if (k === 'attack') { sq.order = { k, sq: tsq }; sq.path = []; sq.repath = 0; return; }
+  sq.order = { k, x, z }; sq.path = findPath(sq.cx, sq.cz, x, z);
+}
+
+// ---------- combat ----------
+function damage(t, dmg, src) {
+  if (!t.alive) return;
+  if (t.sq && t.sq.order.k === 'retreat') dmg *= 0.5;
+  t.hp -= dmg;
+  if (t.isPlayer) P.flash = Math.min(1, P.flash + dmg / 60);
+  if (src && src.isPlayer) P.hitm = 0.15;
+  if (t.hp <= 0) kill(t);
+}
+function kill(s) {
+  s.alive = false; s.hp = 0; s.deadT = 0; s.tgt = null;
+  s.mesh.rotation.x = -Math.PI / 2; s.mesh.position.y = 0.2; s.ring.visible = false; s.mesh.visible = true;
+  if (s.isPlayer) playerDied();
+  if (s.officer && !s.isPlayer) { P.officerDown = 6; }
+  const sq = s.sq; if (!sq) return;
+  const heavy = TYPES[sq.type].heavy;
+  if (heavy && s.w === heavy) { // someone picks up the crew weapon
+    const n = sq.men.find(m => m.alive && !m.isPlayer) || sq.men.find(m => m.alive);
+    if (n && n.isPlayer) { n.w = heavy; P.wpn = heavy; refill(); setGun(n); }
+    else if (n) { n.w = heavy; n.ammo = WEAP[heavy].mag; setGun(n); }
+  }
+  if (!aliveMen(sq).length) { sq.alive = false; G.sel = G.sel.filter(q => q !== sq); }
+}
+function findTarget(s, range) {
+  const sq = s.sq; let best = null, bd = range * range;
+  const pref = sq && sq.order.k === 'attack' && sq.order.sq ? sq.order.sq : null;
+  for (const e of G.soldiers) {
+    if (!e.alive || e.inactive || e.team === s.team) continue;
+    let d = dd2(s.x, s.z, e.x, e.z); if (d > bd) continue;
+    if (pref && e.sq === pref) d *= 0.4;
+    if (d < bd && los(s.x, s.z, e.x, e.z)) { bd = d; best = e; }
+  }
+  return best;
+}
+function aiFire(s, t, w) {
+  const d = Math.hypot(t.x - s.x, t.z - s.z);
+  let p = w.acc * (1 - 0.45 * d / w.range);
+  if (cover(t.x, t.z)) p *= 0.6;
+  if (t.moving) p *= 0.85;
+  if (s.sq && s.sq.supp > MOVE_SUPP) p *= 0.5;
+  if (t.isPlayer) p *= 0.7;
+  const hit = Math.random() < p;
+  const vis = s.team === 0 || G.vis[0].has(s);
+  const ox = hit ? 0 : rnd(-1.2, 1.2), oz = hit ? 0 : rnd(-1.2, 1.2);
+  const mz = s.w === 'hmg' && s.sq && s.sq.setupT >= w.setup ? 0.9 : 1.3;
+  tracer(s.x + Math.sin(s.yaw) * 0.8, mz, s.z + Math.cos(s.yaw) * 0.8, t.x + ox, hit ? 1.1 : rnd(0.1, 1.8), t.z + oz, s.team, vis);
+  snd(t.isPlayer && d < 10 ? 'me' : 'shot', s.x, s.z);
+  if (hit) damage(t, w.dmg * rnd(0.8, 1.2), s);
+  if (t.sq) t.sq.supp = Math.min(2.5, t.sq.supp + (w.supp || 0.03));
+  s.cd = 1 / w.rof * rnd(0.85, 1.3); s.ammo--; if (s.ammo <= 0) s.rel = w.reload;
+}
+function fireShell(src, tx, tz, team) {
+  const d = Math.hypot(tx - src.x, tz - src.z);
+  const m = new THREE.Mesh(shellGeo, MAT.gun); scene.add(m);
+  shells.push({ x0: src.x, z0: src.z, x1: tx, z1: tz, t: 0, T: 1.3 + d / 28, apex: 6 + d * 0.35, team, src, mesh: m });
+  snd(src.isPlayer ? 'me' : 'thump', src.x, src.z);
+}
+function explode(x, z, team, src) {
+  const w = WEAP.mortar;
+  for (const s of G.soldiers) {
+    if (!s.alive || s.inactive || s.team === team) continue;
+    const d = Math.hypot(s.x - x, s.z - z); if (d > w.radius) continue;
+    let dmg = w.dmg * (1 - 0.8 * d / w.radius); if (cover(s.x, s.z)) dmg *= 0.75;
+    if (s.sq) s.sq.supp = Math.min(2.5, s.sq.supp + 1);
+    damage(s, dmg, src);
+  }
+  const m = new THREE.Mesh(boomGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, depthWrite: false }));
+  m.position.set(x, 0.5, z); scene.add(m); booms.push({ m, life: 0.6 });
+  snd('boom', x, z);
+}
+
+// ---------- simulation ----------
+function updateSquad(sq, dt) {
+  const men = aliveMen(sq); if (!men.length) { sq.alive = false; return; }
+  sq.supp = Math.max(0, sq.supp - 0.4 * dt);
+  const T = TYPES[sq.type], o = sq.order;
+  let spd = T.speed * (sq.supp > MOVE_SUPP ? 0.5 : 1), moving = false;
+  if (sq.player) { sq.cx = P.ent.x; sq.cz = P.ent.z; sq.face = P.yaw; moving = P.ent.moving; }
+  else {
+    if (o.k === 'retreat') spd *= 1.35;
+    let halt = false;
+    if (o.k === 'attack') {
+      const ts = o.sq;
+      if (!ts || !ts.alive) { sq.order = { k: 'idle' }; sq.path = []; }
+      else {
+        const rng = (sq.type === 'mortar' ? 55 : WEAP[T.heavy || T.weapon].range) * 0.8;
+        if (Math.hypot(ts.px - sq.cx, ts.pz - sq.cz) > rng || !los(sq.cx, sq.cz, ts.px, ts.pz) && sq.type !== 'mortar') {
+          sq.repath -= dt; if (sq.repath <= 0 || !sq.path.length) { sq.path = findPath(sq.cx, sq.cz, ts.px, ts.pz); sq.repath = 1.5; }
+        } else { halt = true; sq.face = Math.atan2(ts.px - sq.cx, ts.pz - sq.cz); }
+      }
+    }
+    if (o.k === 'amove') {
+      if (sq.type === 'mortar') halt = !!sq.mtgt; else halt = men.some(m => m.tgt && m.tgt.alive);
+    }
+    if (!halt && sq.path.length) {
+      const wp = sq.path[0], dx = wp.x - sq.cx, dz = wp.z - sq.cz, d = Math.hypot(dx, dz), step = spd * dt;
+      if (d > 0.01) sq.face = turn(sq.face, Math.atan2(dx, dz), 6 * dt);
+      if (d <= step) { sq.cx = wp.x; sq.cz = wp.z; sq.path.shift(); if (!sq.path.length && o.k !== 'attack') sq.order = { k: 'idle' }; }
+      else { sq.cx += dx / d * step; sq.cz += dz / d * step; }
+      moving = true;
+    }
+    if (!moving && sq.order.k === 'idle') { // idle squads turn to face whoever they shoot at
+      const t = men.find(m => m.tgt && m.tgt.alive); if (t) sq.face = turn(sq.face, Math.atan2(t.tgt.x - sq.cx, t.tgt.z - sq.cz), 3 * dt);
+    }
+  }
+  sq.moving = moving;
+  sq.setupT = moving ? 0 : sq.setupT + dt;
+  // formation slots
+  const fx = Math.sin(sq.face), fz = Math.cos(sq.face), rx = fz, rz = -fx, n = men.length;
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    const m = men[i]; if (m.isPlayer) continue;
+    let lat, back;
+    if (sq.player) { lat = (k % 2 ? 1 : -1) * (1.8 + Math.floor(k / 2) * 1.8); back = 2 + (k % 3) * 0.9; k++; }
+    else { lat = (i - (n - 1) / 2) * 2.3; back = (i % 2) * 1.6; if (m.w === 'mortar' || m.w === 'hmg') { lat = 0; back = -0.5; } }
+    const sx = sq.cx + rx * lat - fx * back, sz = sq.cz + rz * lat - fz * back;
+    const dx = sx - m.x, dz = sz - m.z, d = Math.hypot(dx, dz);
+    if (d > 0.3) { const st = Math.min(d, spd * 1.5 * dt); m.x += dx / d * st; m.z += dz / d * st; m.moving = true; m.yaw = turn(m.yaw, Math.atan2(dx, dz), 8 * dt); }
+    else { m.moving = false; const want = m.tgt && m.tgt.alive ? Math.atan2(m.tgt.x - m.x, m.tgt.z - m.z) : sq.face; m.yaw = turn(m.yaw, want, 5 * dt); }
+    pushOut(m, 0.35);
+  }
+  let ax = 0, az = 0; for (const m of men) { ax += m.x; az += m.z; } sq.px = ax / n; sq.pz = az / n;
+  // mortar crews pick targets the team can see
+  if (sq.type === 'mortar') {
+    const g = men.find(m => m.w === 'mortar'); sq.mortarCd -= dt; sq.mtgt = null;
+    if (g && !g.isPlayer && o.k !== 'retreat') {
+      let best = null, bd = 1e9;
+      for (const e of G.vis[sq.team]) { if (!e.alive) continue; const d = Math.hypot(e.x - g.x, e.z - g.z); if (d >= WEAP.mortar.min && d <= WEAP.mortar.range && d < bd) { bd = d; best = e; } }
+      if (o.k === 'attack' && o.sq && o.sq.alive) { const d = Math.hypot(o.sq.px - g.x, o.sq.pz - g.z); if (d <= WEAP.mortar.range && d >= WEAP.mortar.min) best = aliveMen(o.sq)[0]; }
+      sq.mtgt = best;
+      if (best && sq.setupT > WEAP.mortar.setup && sq.mortarCd <= 0) {
+        const d = Math.hypot(best.x - g.x, best.z - g.z), sc = 2 + d * 0.06, a = Math.random() * TAU, r = Math.random() * sc;
+        g.yaw = Math.atan2(best.x - g.x, best.z - g.z);
+        fireShell(g, best.x + Math.cos(a) * r, best.z + Math.sin(a) * r, sq.team); sq.mortarCd = 5.5;
+      }
+    }
+  }
+  if (inHQ(sq.px, sq.pz, sq.team)) { sq.supp = 0; for (const m of men) m.hp = Math.min(m.maxhp, m.hp + 8 * dt); }
+}
+function updateSoldierAI(s, dt) {
+  if (!s.alive || s.isPlayer || s.inactive) return;
+  const w = WEAP[s.w];
+  s.cd -= dt;
+  if (s.rel > 0) { s.rel -= dt; if (s.rel <= 0) s.ammo = w.mag; return; }
+  if (s.w === 'mortar') return;
+  s.rt -= dt;
+  if (s.rt <= 0) { s.rt = 0.35 + Math.random() * 0.25; s.tgt = findTarget(s, w.range); }
+  const t = s.tgt; if (!t || !t.alive || t.inactive) { s.tgt = null; return; }
+  if (s.sq && s.sq.order.k === 'retreat') return;
+  if (s.w === 'hmg' && (!s.sq || s.sq.setupT < w.setup)) return;
+  if (!s.sq) s.yaw = turn(s.yaw, Math.atan2(t.x - s.x, t.z - s.z), 6 * dt);
+  if (s.cd > 0) return;
+  aiFire(s, t, w);
+}
+function computeVis() {
+  for (let T = 0; T < 2; T++) {
+    const set = G.vis[T]; set.clear();
+    const obs = G.soldiers.filter(s => s.alive && !s.inactive && s.team === T);
+    for (const e of G.soldiers) {
+      if (e.team === T || e.inactive) continue;
+      if (inHQ(e.x, e.z, T)) { set.add(e); continue; }
+      for (const o of obs) if (dd2(o.x, o.z, e.x, e.z) < SIGHT * SIGHT) { set.add(e); break; }
+    }
+  }
+}
+function updatePoints(dt) {
+  let dirty = false;
+  for (const p of G.points) {
+    const c = [0, 0];
+    for (const sq of G.squads) if (sq.alive && sq.order.k !== 'retreat' && dd2(sq.px, sq.pz, p.x, p.z) < CAP_R * CAP_R) c[sq.team]++;
+    p.contested = c[0] && c[1];
+    if (!p.contested && (c[0] || c[1])) {
+      const dir = c[0] ? 1 : -1, rate = 7 * Math.min(2, c[0] + c[1]);
+      p.prog = clamp(p.prog + dir * rate * dt, -100, 100);
+      const was = p.own;
+      if (p.prog >= 100) p.own = 0; else if (p.prog <= -100) p.own = 1;
+      else if (p.own === 0 && p.prog <= 0) p.own = -1; else if (p.own === 1 && p.prog >= 0) p.own = -1;
+      if (was !== p.own) { dirty = true; if (p.own !== -1) toast(`${p.name} ${p.own === 0 ? 'captured' : 'lost to the enemy'}`); else if (was === 0) toast(`${p.name} neutralised`); }
+    }
+  }
+  if (dirty) drawTerritory();
+}
+const owned = t => G.points.filter(p => p.own === t).length;
+const vps = t => G.points.filter(p => p.vp && p.own === t).length;
+const AI_BONUS = 1.2; // the enemy commander earns a little more manpower
+const income = t => Math.round((180 + 45 * owned(t)) * (t === 1 ? AI_BONUS : 1));
+function updateEconomy(dt) {
+  for (let t = 0; t < 2; t++) {
+    const tm = G.teams[t];
+    tm.mp = Math.min(1500, tm.mp + income(t) / 60 * dt);
+    if (tm.queue.length) {
+      tm.prodT += dt;
+      if (tm.prodT >= TYPES[tm.queue[0]].build) {
+        const type = tm.queue.shift(); tm.prodT = 0;
+        const h = HQ[t], sx = h.x + (t ? -8 : 8), sz = h.z + rnd(-6, 6);
+        const sq = spawnSquad(t, type, sx, sz);
+        order(sq, 'move', h.x + (t ? -20 : 20), h.z + rnd(-12, 12));
+        if (t === 0) toast(`${TYPES[type].name} ready at HQ`);
+      }
+    }
+  }
+  const d = vps(0) - vps(1);
+  if (d) G.teams[d > 0 ? 1 : 0].tickets -= Math.abs(d) * 0.5 * dt;
+  // HQ guns protect the bases
+  for (let t = 0; t < 2; t++) {
+    const tm = G.teams[t]; tm.hqCd -= dt; if (tm.hqCd > 0) continue;
+    const h = HQ[t]; let best = null, bd = (h.r + 6) ** 2;
+    for (const e of G.soldiers) if (e.alive && !e.inactive && e.team !== t) { const dd = dd2(e.x, e.z, h.x, h.z); if (dd < bd) { bd = dd; best = e; } }
+    if (best) { tm.hqCd = 0.45; const hit = Math.random() < 0.75; tracer(h.x + (t ? 5 : -5), 6, h.z, best.x + (hit ? 0 : rnd(-1, 1)), 1.1, best.z, t, true); snd('shot', h.x, h.z); if (hit) damage(best, 28, null); }
+  }
+  for (let t = 0; t < 2; t++) if (G.teams[t].tickets <= 0 && !G.over) gameOver(t === 1);
+}
+function queueBuild(t, type) {
+  const tm = G.teams[t], T = TYPES[type];
+  if (tm.mp < T.cost || tm.queue.length >= 5) return false;
+  if (G.squads.filter(q => q.alive && q.team === t).length + tm.queue.length >= POP) { if (t === 0) toast('Squad cap reached'); return false; }
+  tm.mp -= T.cost; tm.queue.push(type); return true;
+}
+function reinforce(sq) {
+  const T = TYPES[sq.type], tm = G.teams[sq.team];
+  if (!sq.alive || sq.player || !inHQ(sq.px, sq.pz, sq.team)) return false;
+  const n = aliveMen(sq).length; if (n >= T.men || tm.mp < 30) return false;
+  tm.mp -= 30;
+  const hasHeavy = T.heavy && sq.men.some(m => m.alive && m.w === T.heavy);
+  sq.men = sq.men.filter(m => m.alive);
+  sq.men.push(mkSoldier(sq.team, sq, T.heavy && !hasHeavy ? T.heavy : T.weapon, T.hp, HQ[sq.team].x + (sq.team ? -6 : 6), HQ[sq.team].z));
+  return true;
+}
+
+// enemy commander: keeps building, sends squads at points it doesn't hold, retreats broken squads
+function aiBrain() {
+  const t = 1, tm = G.teams[t], mine = G.squads.filter(q => q.alive && q.team === t);
+  if (tm.queue.length < 2) {
+    const c = { rifle: 0, hmg: 0, mortar: 0 }; for (const q of mine) c[q.type]++;
+    const want = c.rifle < 2 || c.rifle <= c.hmg + c.mortar ? 'rifle' : c.hmg <= c.mortar ? 'hmg' : 'mortar';
+    queueBuild(t, want);
+  }
+  const claimed = {};
+  for (const sq of mine) if (sq.order.target != null) claimed[sq.order.target] = (claimed[sq.order.target] || 0) + 1;
+  for (const sq of mine) {
+    const n = aliveMen(sq).length, home = inHQ(sq.px, sq.pz, t);
+    if (sq.order.k === 'retreat') continue;
+    if (n <= 1 && !home) { order(sq, 'retreat'); continue; }
+    if (home && n < TYPES[sq.type].men && tm.mp > 300) { reinforce(sq); if (aliveMen(sq).length < TYPES[sq.type].men) continue; }
+    if (home && aliveMen(sq).some(m => m.hp < m.maxhp * 0.7)) continue;
+    if (sq.order.k === 'idle' || (sq.order.k === 'amove' && !sq.path.length)) {
+      let best = -1, bs = 1e9;
+      G.points.forEach((p, i) => {
+        let s = Math.hypot(p.x - sq.px, p.z - sq.pz) + rnd(0, 25) + (claimed[i] || 0) * 30;
+        if (p.own === 1 && !p.contested) s += 120; if (p.vp) s -= 15;
+        if (sq.type !== 'rifle' && p.own === 1) s -= 60; // support weapons sit on held ground
+        if (s < bs) { bs = s; best = i; }
+      });
+      const p = G.points[best], off = sq.type === 'rifle' ? 0 : 8;
+      order(sq, 'amove', p.x + rnd(-4, 4) - off, p.z + rnd(-4, 4)); sq.order.target = best; claimed[best] = (claimed[best] || 0) + 1;
+    }
+  }
+}
+
+// ---------- the player on the ground ----------
+function refill() { for (const k in WEAP) P.ammo[k] = WEAP[k].mag; P.rel = 0; }
+function playerDied() {
+  P.dead = true; P.respawn = 6; P.set = 0; P.setting = false;
+  if (P.ent !== P.officer) { const sq = P.ent.sq; P.ent.isPlayer = false; if (sq) { sq.player = false; sq.order = { k: 'idle' }; sq.path = []; } }
+  P.ent = P.officer; P.officer.isPlayer = false; P.officer.inactive = true; P.officer.mesh.visible = false;
+}
+function respawnOfficer() {
+  const o = P.officer; o.alive = true; o.hp = o.maxhp; o.inactive = false; o.x = HQ[0].x + 2; o.z = HQ[0].z + 4;
+  o.mesh.rotation.x = 0; o.mesh.position.y = 0; o.yaw = Math.PI / 2;
+  o.isPlayer = mode === 'fps'; P.ent = o; P.dead = false; P.wpn = 'pistol'; refill(); P.yaw = Math.PI / 2; P.pitch = 0; P.flash = 0;
+}
+function nearSquadMan() {
+  let best = null, bd = 4.5 * 4.5;
+  for (const s of G.soldiers) if (s.alive && s.team === 0 && s.sq && s.sq.alive && !s.sq.player && s.sq.order.k !== 'retreat') { const d = dd2(s.x, s.z, P.ent.x, P.ent.z); if (d < bd) { bd = d; best = s; } }
+  return best;
+}
+function joinSquad() {
+  const near = nearSquadMan(); if (!near) return;
+  const sq = near.sq, heavy = TYPES[sq.type].heavy;
+  const s = (heavy && sq.men.find(m => m.alive && m.w === heavy)) || near;
+  const o = P.officer; o.inactive = true; o.isPlayer = false; o.mesh.visible = false; o.tgt = null;
+  s.isPlayer = true; s.tgt = null; sq.player = true; sq.order = { k: 'idle' }; sq.path = []; G.sel = G.sel.filter(q => q !== sq);
+  P.ent = s; P.wpn = s.w; refill(); P.set = 0; P.setting = false;
+  toast(`Joined ${TYPES[sq.type].name}`);
+}
+function leaveSquad() {
+  const s = P.ent, sq = s.sq, o = P.officer;
+  s.isPlayer = false; sq.player = false; sq.order = { k: 'idle' }; sq.path = []; sq.cx = s.x; sq.cz = s.z;
+  o.x = s.x - Math.sin(P.yaw) * 1.2; o.z = s.z - Math.cos(P.yaw) * 1.2; pushOut(o, 0.35); o.inactive = false; o.isPlayer = true; o.yaw = P.yaw;
+  P.ent = o; P.wpn = 'pistol'; refill(); P.set = 0; P.setting = false;
+  toast(`Left ${TYPES[sq.type].name} — back under command`);
+}
+const ray = { o: new THREE.Vector3(), d: new THREE.Vector3() };
+function rayBox(o, d, b) {
+  let t0 = 0, t1 = 1e9;
+  for (const [oa, da, lo, hi] of [[o.x, d.x, b.x0, b.x1], [o.y, d.y, 0, b.h + (b.low ? 0 : 0.5)], [o.z, d.z, b.z0, b.z1]]) {
+    if (Math.abs(da) < 1e-9) { if (oa < lo || oa > hi) return -1; continue; }
+    let ta = (lo - oa) / da, tb = (hi - oa) / da; if (ta > tb) [ta, tb] = [tb, ta]; t0 = Math.max(t0, ta); t1 = Math.min(t1, tb); if (t0 > t1) return -1;
+  }
+  return t0;
+}
+function rayMan(o, d, s) {
+  const r = 0.38, fx = o.x - s.x, fz = o.z - s.z, a = d.x * d.x + d.z * d.z, b = 2 * (fx * d.x + fz * d.z), c = fx * fx + fz * fz - r * r, disc = b * b - 4 * a * c;
+  if (disc < 0 || a < 1e-9) return -1;
+  const t = (-b - Math.sqrt(disc)) / (2 * a); if (t < 0) return -1;
+  const y = o.y + d.y * t; return y >= 0 && y <= 1.9 ? t : -1;
+}
+function mortarAim() {
+  const w = WEAP.mortar, r = lerp(w.min, w.range, clamp((P.pitch + 0.5) / 1.1, 0, 1));
+  return { r, x: P.ent.x + Math.sin(P.yaw) * r, z: P.ent.z + Math.cos(P.yaw) * r };
+}
+function playerFire() {
+  const w = WEAP[P.wpn], e = P.ent;
+  if (P.cd > 0 || P.rel > 0) return;
+  if (P.ammo[P.wpn] <= 0) { startReload(); return; }
+  if (w.setup && P.set < 1) { toast(`Right-click to set up the ${P.wpn === 'hmg' ? 'HMG' : 'mortar'}`); return; }
+  P.cd = 1 / w.rof; P.ammo[P.wpn]--; P.kick += w.kick; vmKick = 1;
+  if (P.wpn === 'mortar') {
+    const a = mortarAim(), sc = 1 + a.r * 0.03, ang = Math.random() * TAU, rr = Math.random() * sc;
+    fireShell(e, a.x + Math.cos(ang) * rr, a.z + Math.sin(ang) * rr, 0);
+  } else {
+    fpsCam.getWorldDirection(ray.d); ray.o.copy(fpsCam.position);
+    const supp = e.sq && e.sq.supp > MOVE_SUPP ? 1.6 : 1, sp = w.spread * (P.ads > 0.5 ? 0.3 : 1) * (e.moving ? 1.8 : 1) * supp;
+    ray.d.x += rnd(-sp, sp); ray.d.y += rnd(-sp, sp); ray.d.z += rnd(-sp, sp); ray.d.normalize();
+    let best = 150, hitS = null;
+    for (const b of OBS) { const t = rayBox(ray.o, ray.d, b); if (t > 0 && t < best) best = t; }
+    if (ray.d.y < 0) best = Math.min(best, -ray.o.y / ray.d.y);
+    for (const s of G.soldiers) { if (!s.alive || s.inactive || s.team === 0) continue; const t = rayMan(ray.o, ray.d, s); if (t > 0 && t < best) { best = t; hitS = s; } }
+    const right = { x: -Math.cos(P.yaw), z: Math.sin(P.yaw) };
+    tracer(ray.o.x + right.x * 0.2 + ray.d.x * 0.8, ray.o.y - 0.15 + ray.d.y * 0.8, ray.o.z + right.z * 0.2 + ray.d.z * 0.8, ray.o.x + ray.d.x * best, ray.o.y + ray.d.y * best, ray.o.z + ray.d.z * best, 0, true);
+    if (hitS) { damage(hitS, w.dmg * (best > w.range * 1.6 ? 0.6 : 1), e); if (hitS.sq) hitS.sq.supp = Math.min(2.5, hitS.sq.supp + w.supp * 2); }
+    else for (const s of G.soldiers) if (s.alive && s.team === 1 && s.sq && dd2(s.x, s.z, ray.o.x + ray.d.x * best, ray.o.z + ray.d.z * best) < 9) s.sq.supp = Math.min(2.5, s.sq.supp + w.supp);
+    snd('me', e.x, e.z);
+  }
+  if (P.ammo[P.wpn] <= 0) startReload();
+}
+function startReload() { if (P.rel > 0 || P.ammo[P.wpn] >= WEAP[P.wpn].mag) return; P.rel = WEAP[P.wpn].reload; P.ads = 0; }
+const keys = {};
+function updateFPS(dt) {
+  if (P.dead) { P.respawn -= dt; if (P.respawn <= 0) respawnOfficer(); return; }
+  const e = P.ent, w = WEAP[P.wpn];
+  // set up / pack up crew weapons (right-click toggles)
+  if (P.setting) { P.set = clamp(P.set + (P.setTo ? 1 : -1) * dt / 1.4, 0, 1); if (P.set === (P.setTo ? 1 : 0)) P.setting = false; }
+  const planted = P.set > 0 || P.setting;
+  let mx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), mz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+  if (planted) mx = mz = 0;
+  const supp = e.sq && e.sq.supp > MOVE_SUPP;
+  const sprint = keys.ShiftLeft || keys.ShiftRight;
+  const spd = 4.6 * (sprint && mz > 0 ? 1.5 : 1) * (P.ads > 0.5 ? 0.55 : 1) * (supp ? 0.6 : 1);
+  const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw), rx = -Math.cos(P.yaw), rz = Math.sin(P.yaw);
+  let vx = fx * mz + rx * mx, vz = fz * mz + rz * mx; const l = Math.hypot(vx, vz);
+  e.moving = l > 0;
+  if (l) { e.x += vx / l * spd * dt; e.z += vz / l * spd * dt; P.bob += dt * spd * 2.2; }
+  pushOut(e, 0.35); e.yaw = P.yaw;
+  if (P.set >= 1 && P.wpn === 'hmg') P.yaw = P.setDir + clamp(wrapA(P.yaw - P.setDir), -0.9, 0.9);
+  // weapon
+  P.cd -= dt;
+  if (P.rel > 0) { P.rel -= dt; if (P.rel <= 0) { P.rel = 0; P.ammo[P.wpn] = w.mag; } }
+  const canAds = !w.setup && P.rel <= 0;
+  P.ads = clamp(P.ads + (P.rmb && canAds ? 1 : -1) * dt * 6, 0, 1);
+  if ((w.auto && P.mdown) || P.trig) playerFire();
+  P.trig = false;
+  P.kick = Math.max(0, P.kick - dt * 0.35); P.flash = Math.max(0, P.flash - dt * 0.8); P.hitm = Math.max(0, P.hitm - dt);
+  // camera
+  fpsCam.fov = lerp(75, w === WEAP.rifle ? 40 : 55, P.ads); fpsCam.updateProjectionMatrix();
+  fpsCam.position.set(e.x, (planted && P.set > 0.5 ? 1.25 : 1.62) + (e.moving ? Math.sin(P.bob) * 0.04 : 0), e.z);
+  fpsCam.rotation.set(P.pitch + P.kick, P.yaw + Math.PI, 0);
+}
+
+// ---------- first-person viewmodels ----------
+const vm = new THREE.Group(); fpsCam.add(vm);
+const vmMat = new THREE.MeshLambertMaterial({ color: 0x2a2a2a, depthTest: false }), vmWood = new THREE.MeshLambertMaterial({ color: 0x6b4a2b, depthTest: false });
+const vmModels = {};
+function vmBox(g, w, h, d, x, y, z, m) { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m || vmMat); b.position.set(x, y, z); b.renderOrder = 10; g.add(b); return b; }
+(function buildVM() {
+  let g = new THREE.Group(); vmBox(g, 0.05, 0.08, 0.22, 0, 0, -0.1); vmBox(g, 0.045, 0.12, 0.05, 0, -0.08, -0.02, vmWood); vmModels.pistol = g;
+  g = new THREE.Group(); vmBox(g, 0.04, 0.04, 0.9, 0, 0.01, -0.45); vmBox(g, 0.07, 0.09, 0.55, 0, -0.03, -0.1, vmWood); vmModels.rifle = g;
+  g = new THREE.Group(); vmBox(g, 0.06, 0.08, 0.5, 0, 0, -0.25); vmBox(g, 0.04, 0.2, 0.05, 0, -0.13, -0.25); vmBox(g, 0.06, 0.1, 0.25, 0, -0.03, 0.08, vmWood); vmModels.smg = g;
+  g = new THREE.Group(); vmBox(g, 0.08, 0.09, 0.45, 0, 0, -0.3); vmBox(g, 0.035, 0.035, 0.45, 0, 0.01, -0.72); vmBox(g, 0.09, 0.08, 0.1, -0.1, -0.02, -0.3, new THREE.MeshLambertMaterial({ color: 0x55613f, depthTest: false })); vmModels.hmg = g;
+  g = new THREE.Group(); const t = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.9, 10), vmMat); t.rotation.x = -1.0; t.position.set(0, 0.05, -0.45); t.renderOrder = 10; g.add(t); vmBox(g, 0.4, 0.03, 0.3, 0, -0.3, -0.7); vmModels.mortar = g;
+  for (const k in vmModels) { vmModels[k].visible = false; vm.add(vmModels[k]); }
+})();
+let vmKick = 0;
+const aimRing = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffe28a, transparent: true, opacity: 0.8, depthWrite: false }));
+aimRing.visible = false; scene.add(aimRing);
+function updateVM(dt) {
+  for (const k in vmModels) vmModels[k].visible = mode === 'fps' && !P.dead && k === P.wpn;
+  vmKick = Math.max(0, vmKick - dt * 8);
+  const ads = P.ads, rel = P.rel > 0 ? Math.sin(Math.PI * (1 - P.rel / WEAP[P.wpn].reload)) : 0;
+  const bob = P.ent && P.ent.moving ? Math.sin(P.bob) * 0.012 : 0;
+  if (P.wpn === 'hmg' || P.wpn === 'mortar') vm.position.set(0.12, -0.32 + P.set * 0.06, -0.15 + vmKick * 0.05);
+  else vm.position.set(lerp(0.22, 0, ads), lerp(-0.22, -0.11, ads) - rel * 0.2 + bob, -0.3 + vmKick * 0.06);
+  vm.rotation.x = vmKick * 0.08 - rel * 0.6;
+  aimRing.visible = mode === 'fps' && !P.dead && P.wpn === 'mortar';
+  if (aimRing.visible) { const a = mortarAim(); aimRing.position.set(a.x, 0.12, a.z); }
+}
+
+// ---------- mode switching ----------
+const gl = renderer.domElement;
+let switching = false;
+function setMode(m, quiet) {
+  mode = m;
+  $('rts').classList.toggle('hide', m !== 'rts'); $('fps').classList.toggle('hide', m !== 'fps'); $('labels').classList.toggle('hide', m !== 'rts');
+  terr.visible = m === 'rts'; scene.fog = m === 'fps' ? fpsFog : null;
+  if (P.officer) P.officer.isPlayer = m === 'fps' && P.ent === P.officer && !P.dead;
+  if (m === 'fps') { G.sel = []; G.pending = null; if (!quiet) gl.requestPointerLock && gl.requestPointerLock(); }
+  else if (document.pointerLockElement) { switching = true; document.exitPointerLock(); }
+  if (m === 'rts') { cam.x = HQ[0].x + 30; cam.z = 0; }
+}
+function toField() {
+  if (G.over) return;
+  if (!P.officer.alive || P.dead) { toast('Your officer is still being replaced…'); return; }
+  P.ent = P.officer; P.yaw = Math.PI / 2; P.pitch = 0; P.wpn = 'pistol';
+  setMode('fps'); toast('In the field. Walk back into the HQ zone and press Tab to command again.');
+}
+function toCommand() {
+  if (P.dead) return;
+  if (!inHQ(P.ent.x, P.ent.z, 0)) { toast('Return to the HQ zone to take command'); return; }
+  if (P.ent !== P.officer) leaveSquad();
+  P.officer.yaw = Math.PI / 2; P.officer.moving = false; P.officer.isPlayer = false; P.set = 0; P.setting = false;
+  setMode('rts');
+}
+
+// ---------- input ----------
+let mouse = { x: 0, y: 0, in: false }, drag = null;
+const ndc = new THREE.Vector2(), rc = new THREE.Raycaster(), gplane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitV = new THREE.Vector3();
+function groundAt(px, py) {
+  ndc.set(px / innerWidth * 2 - 1, -(py / innerHeight) * 2 + 1); rc.setFromCamera(ndc, rtsCam);
+  return rc.ray.intersectPlane(gplane, hitV) ? { x: hitV.x, z: hitV.z } : null;
+}
+const proj = new THREE.Vector3();
+function toScreen(x, y, z) { proj.set(x, y, z).project(rtsCam); return { x: (proj.x + 1) / 2 * innerWidth, y: (1 - proj.y) / 2 * innerHeight, ok: proj.z < 1 }; }
+function manAt(px, py, team) {
+  let best = null, bd = 22 * 22;
+  for (const s of G.soldiers) {
+    if (!s.alive || s.inactive || s.team !== team || !s.sq) continue;
+    if (team === 1 && !G.vis[0].has(s)) continue;
+    const p = toScreen(s.x, 1, s.z), d = (p.x - px) ** 2 + (p.y - py) ** 2; if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+function issue(k, px, py) {
+  const sqs = G.sel.filter(q => q.alive && !q.player); if (!sqs.length) return;
+  if (k === 'stop' || k === 'retreat') { for (const q of sqs) order(q, k); return; }
+  const enemy = manAt(px, py, 1);
+  if (enemy && (k === 'amove' || k === 'rclick')) { for (const q of sqs) order(q, 'attack', 0, 0, enemy.sq); marker(enemy.x, enemy.z, 0xff5a4a); return; }
+  if (k === 'rclick') k = 'move';
+  const g = groundAt(px, py); if (!g) return;
+  const n = sqs.length;
+  sqs.forEach((q, i) => { const a = i / n * TAU, r = n > 1 ? 4 + n : 0; order(q, k, clamp(g.x + Math.cos(a) * r, -HX + 2, HX - 2), clamp(g.z + Math.sin(a) * r, -HZ + 2, HZ - 2)); });
+  marker(g.x, g.z, k === 'amove' ? 0xff9a4a : 0x9cff8a);
+}
+gl.addEventListener('contextmenu', e => e.preventDefault());
+gl.addEventListener('mousedown', e => {
+  audioInit();
+  if (paused) return;
+  if (mode === 'fps') {
+    if (!document.pointerLockElement) { gl.requestPointerLock(); return; }
+    if (e.button === 0) { P.mdown = true; P.trig = true; }
+    if (e.button === 2) {
+      P.rmb = true;
+      const w = WEAP[P.wpn];
+      if (w.setup && !P.setting && P.rel <= 0) { P.setTo = P.set < 0.5; P.setting = true; if (P.setTo) P.setDir = P.yaw; }
+    }
+    return;
+  }
+  if (e.button === 0) {
+    if (G.pending) { issue(G.pending, e.clientX, e.clientY); G.pending = null; setHint(); return; }
+    drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey };
+  } else if (e.button === 2) { G.pending = null; setHint(); issue('rclick', e.clientX, e.clientY); }
+  else if (e.button === 1) { drag = { pan: true, x: e.clientX, y: e.clientY }; e.preventDefault(); }
+});
+addEventListener('mousemove', e => {
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
+  if (mode === 'fps' && document.pointerLockElement && !paused) {
+    const sens = 0.0022 * (P.ads > 0.5 ? 0.55 : 1);
+    P.yaw -= e.movementX * sens; P.pitch = clamp(P.pitch - e.movementY * sens, -1.35, 1.35); return;
+  }
+  if (!drag) return;
+  if (drag.pan) { const k = cam.h / innerHeight * 1.2; cam.x -= (e.clientX - drag.x) * k; cam.z -= (e.clientY - drag.y) * k; drag.x = e.clientX; drag.y = e.clientY; return; }
+  drag.x1 = e.clientX; drag.y1 = e.clientY;
+  const b = $('selbox'), big = Math.abs(drag.x1 - drag.x0) + Math.abs(drag.y1 - drag.y0) > 8;
+  b.classList.toggle('hide', !big);
+  Object.assign(b.style, { left: Math.min(drag.x0, drag.x1) + 'px', top: Math.min(drag.y0, drag.y1) + 'px', width: Math.abs(drag.x1 - drag.x0) + 'px', height: Math.abs(drag.y1 - drag.y0) + 'px' });
+});
+document.addEventListener('mouseleave', () => { mouse.in = false; });
+addEventListener('mouseup', e => {
+  if (mode === 'fps') { if (e.button === 0) P.mdown = false; if (e.button === 2) P.rmb = false; return; }
+  if (!drag) return;
+  const d = drag; drag = null; $('selbox').classList.add('hide');
+  if (d.pan) return;
+  if (!d.add) G.sel = [];
+  if (Math.abs(d.x1 - d.x0) + Math.abs(d.y1 - d.y0) > 8) {
+    const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1), y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1);
+    for (const sq of G.squads) if (sq.alive && sq.team === 0 && !sq.player && !G.sel.includes(sq) && aliveMen(sq).some(m => { const p = toScreen(m.x, 1, m.z); return p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1; })) G.sel.push(sq);
+  } else {
+    const m = manAt(d.x0, d.y0, 0);
+    if (m && !m.sq.player) { if (G.sel.includes(m.sq) && d.add) G.sel = G.sel.filter(q => q !== m.sq); else if (!G.sel.includes(m.sq)) G.sel.push(m.sq); }
+  }
+});
+gl.addEventListener('wheel', e => { if (mode === 'rts') cam.h = clamp(cam.h * (e.deltaY > 0 ? 1.1 : 0.9), 30, 170); }, { passive: true });
+addEventListener('keydown', e => {
+  keys[e.code] = true; audioInit();
+  if (e.code === 'Tab') { e.preventDefault(); if (!paused && !G.over) mode === 'rts' ? toField() : toCommand(); return; }
+  if (paused) { if (e.code === 'Enter' || e.code === 'Space') ovlAction(); return; }
+  if (mode === 'rts') {
+    if (e.code === 'KeyM' && G.sel.length) { G.pending = 'move'; setHint(); }
+    else if (e.code === 'KeyA' && G.sel.length) { G.pending = 'amove'; setHint(); }
+    else if (e.code === 'KeyS' && G.sel.length && !e.repeat) cmd('stop');
+    else if (e.code === 'KeyR') cmd('retreat');
+    else if (e.code === 'KeyF') cmd('reinf');
+    else if (e.code === 'Digit1') build('rifle'); else if (e.code === 'Digit2') build('hmg'); else if (e.code === 'Digit3') build('mortar');
+    else if (e.code === 'Escape') { G.pending = null; G.sel = []; setHint(); }
+    else if (e.code === 'Space' && G.sel.length) { const q = G.sel[0]; cam.x = q.px; cam.z = q.pz + 0; }
+  } else {
+    if (e.code === 'KeyE' && !P.dead) { if (P.ent === P.officer) { if (nearSquadMan()) joinSquad(); } else leaveSquad(); }
+    else if (e.code === 'KeyR') startReload();
+    else if (e.code === 'KeyQ' && P.ent.sq && P.ent.sq.type === 'rifle' && P.rel <= 0) { P.wpn = P.wpn === 'rifle' ? 'smg' : 'rifle'; P.ent.w = P.wpn; setGun(P.ent); toast(WEAP[P.wpn].name); }
+    else if (e.code === 'KeyM') P.mapOpen = true;
+  }
+});
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyM') P.mapOpen = false; });
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && mode === 'fps' && !switching && !G.over && started) showOverlay('pause');
+  switching = false; P.mdown = P.rmb = false;
+});
+function cmd(c) {
+  if (c === 'reinf') { let any = false; for (const q of G.sel) while (reinforce(q)) any = true; if (!any) toast('Reinforce: squad must be inside the HQ zone (30 MP per man)'); return; }
+  if (c === 'move' || c === 'amove') { if (G.sel.length) { G.pending = c; setHint(); } return; }
+  issue(c);
+}
+function build(type) { if (!queueBuild(0, type) && G.teams[0].mp < TYPES[type].cost) toast('Not enough manpower'); }
+document.querySelectorAll('#cmds button').forEach(b => b.onclick = () => cmd(b.dataset.c));
+document.querySelectorAll('#build button').forEach(b => b.onclick = () => build(b.dataset.b));
+$('field').onclick = toField;
+for (const t in TYPES) $('c_' + t).textContent = `${TYPES[t].cost} MP · ${TYPES[t].build}s`;
+function setHint() { const h = $('hint'); h.classList.toggle('hide', !G.pending); h.textContent = G.pending === 'amove' ? 'Attack-move: left-click a spot or an enemy (Esc cancels)' : 'Move: left-click a spot (Esc cancels)'; }
+$('mini').addEventListener('mousedown', e => { const r = e.target.getBoundingClientRect(); cam.x = (e.clientX - r.left) / r.width * MW - HX; cam.z = (e.clientY - r.top) / r.height * MH - HZ; });
+$('mini').addEventListener('contextmenu', e => {
+  e.preventDefault(); const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * MW - HX, z = (e.clientY - r.top) / r.height * MH - HZ;
+  for (const q of G.sel) order(q, 'move', x, z); if (G.sel.length) marker(x, z, 0x9cff8a);
+});
+
+// ---------- HUD ----------
+let toastT = 0;
+function toast(t) { const el = $('toast'); el.textContent = t; el.style.opacity = 1; toastT = 2.6; }
+const mini = $('mini').getContext('2d'), mapov = $('mapov').getContext('2d');
+function drawMapBase(g, W, H, terrOn) {
+  g.drawImage(gcv, 0, 0, W, H); if (terrOn) g.drawImage(tcv, 0, 0, W, H);
+  const sx = W / MW, sz = H / MH;
+  g.fillStyle = '#5b5348'; for (const o of OBS) g.fillRect((o.x0 + HX) * sx, (o.z0 + HZ) * sz, Math.max(1.5, (o.x1 - o.x0) * sx), Math.max(1.5, (o.z1 - o.z0) * sz));
+  HQ.forEach((h, t) => { g.strokeStyle = TEAMS[t].css; g.lineWidth = 2; g.beginPath(); g.arc((h.x + HX) * sx, (h.z + HZ) * sz, h.r * sx, 0, TAU); g.stroke(); });
+  return { sx, sz };
+}
+function drawMini() {
+  const W = 240, H = 168, { sx, sz } = drawMapBase(mini, W, H, true);
+  G.points.forEach(p => { mini.fillStyle = p.own === 0 ? TEAMS[0].css : p.own === 1 ? TEAMS[1].css : '#eee'; mini.beginPath(); mini.arc((p.x + HX) * sx, (p.z + HZ) * sz, p.vp ? 5 : 4, 0, TAU); mini.fill(); mini.strokeStyle = p.vp ? '#ffd24a' : '#222'; mini.lineWidth = 1.5; mini.stroke(); });
+  for (const s of G.soldiers) {
+    if (!s.alive || s.inactive || (s.team === 1 && !G.vis[0].has(s))) continue;
+    mini.fillStyle = s.officer ? '#ffd24a' : s.sq && G.sel.includes(s.sq) ? '#9cff8a' : TEAMS[s.team].css; mini.fillRect((s.x + HX) * sx - 1.5, (s.z + HZ) * sz - 1.5, 3, 3);
+  }
+  const c = [groundAt(0, 0), groundAt(innerWidth, 0), groundAt(innerWidth, innerHeight), groundAt(0, innerHeight)];
+  if (c.every(Boolean)) { mini.strokeStyle = 'rgba(255,255,255,.8)'; mini.lineWidth = 1; mini.beginPath(); c.forEach((p, i) => { const X = (p.x + HX) * sx, Y = (p.z + HZ) * sz; i ? mini.lineTo(X, Y) : mini.moveTo(X, Y); }); mini.closePath(); mini.stroke(); }
+}
+function drawPaperMap() {
+  const W = 700, H = 490, g = mapov, { sx, sz } = drawMapBase(g, W, H, false);
+  g.fillStyle = 'rgba(240,225,180,.18)'; g.fillRect(0, 0, W, H);
+  g.font = '700 13px "Chakra Petch",sans-serif'; g.textAlign = 'center';
+  for (const p of POINTS) { const X = (p.x + HX) * sx, Y = (p.z + HZ) * sz; g.strokeStyle = '#222'; g.lineWidth = 2; g.beginPath(); g.arc(X, Y, CAP_R * sx, 0, TAU); g.stroke(); g.fillStyle = '#1a1a1a'; g.fillText((p.vp ? '★ ' : '') + p.name, X, Y - CAP_R * sx - 4); }
+  g.fillText('HQ', (HQ[0].x + HX) * sx, (HQ[0].z + HZ) * sz + 4); g.fillText('ENEMY HQ', (HQ[1].x + HX) * sx, (HQ[1].z + HZ) * sz + 4);
+  const X = (P.ent.x + HX) * sx, Y = (P.ent.z + HZ) * sz;
+  g.save(); g.translate(X, Y); g.rotate(-P.yaw); g.fillStyle = '#ffd24a'; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(0, 9); g.lineTo(6, -6); g.lineTo(0, -2); g.lineTo(-6, -6); g.closePath(); g.fill(); g.stroke(); g.restore();
+  g.fillStyle = '#1a1a1a'; g.textAlign = 'left'; g.fillText('Field map — terrain only. Unit positions are not shown.', 10, H - 10);
+}
+const hpCol = f => f > 0.6 ? '#7fd16b' : f > 0.3 ? '#e8c14a' : '#e8604a';
+function squadStatus(q) {
+  const t = [];
+  if (q.order.k === 'retreat') t.push('<span class="sup">Retreating</span>');
+  else if (q.moving) t.push('Moving'); else if (q.order.k === 'attack') t.push('Attacking');
+  if (q.supp > MOVE_SUPP) t.push('<span class="sup">Suppressed</span>');
+  const c = cover(q.px, q.pz); if (c) t.push(`<span class="cov">${c === 'grass' ? 'Tall grass' : 'Wall'} cover</span>`);
+  if (TYPES[q.type].heavy) t.push(q.setupT >= WEAP[TYPES[q.type].heavy].setup ? 'Set up' : q.moving ? '' : 'Setting up…');
+  return t.filter(Boolean).join(' ');
+}
+const htmlCache = {};
+function setHTML(id, h) { if (htmlCache[id] !== h) { htmlCache[id] = h; $(id).innerHTML = h; } }
+function updateRTSUI() {
+  const tm = G.teams[0];
+  $('mp').textContent = Math.floor(tm.mp); $('inc').textContent = `+${income(0)}/min`;
+  for (let t = 0; t < 2; t++) { const k = Math.max(0, G.teams[t].tickets); $('tk' + t).textContent = Math.ceil(k); $('tb' + t).style.width = k / 3 + '%'; }
+  $('sec').textContent = `${owned(0)} / ${POINTS.length}`; $('pop').textContent = `${G.squads.filter(q => q.alive && q.team === 0).length + tm.queue.length} / ${POP}`;
+  document.querySelectorAll('#build button').forEach(b => b.disabled = tm.mp < TYPES[b.dataset.b].cost);
+  setHTML('queue', tm.queue.map((t, i) => `<div class="q" data-i="${i}" title="Click to cancel (refund)">${TYPES[t].short}${i === 0 ? `<i style="width:${tm.prodT / TYPES[t].build * 100}%"></i>` : ''}</div>`).join('') || '<span style="color:#7d8470;font-size:11px">Queue empty — 1/2/3 to build</span>');
+  const my = G.squads.filter(q => q.alive && q.team === 0);
+  setHTML('cards', my.length ? my.map(q => {
+    const men = aliveMen(q), hp = men.reduce((a, m) => a + m.hp / m.maxhp, 0) / TYPES[q.type].men, sel = G.sel.includes(q);
+    return `<div class="card" data-id="${q.id}" style="${sel ? 'border-color:#9cff8a;background:#2b3526' : ''}${q.player ? ';opacity:.6' : ''}"><div class="n">${TYPES[q.type].name} <span style="color:#9aa286">${men.length}/${TYPES[q.type].men}</span></div><div class="hb"><i style="width:${hp * 100}%;background:${hpCol(hp)}"></i></div><div class="st">${q.player ? 'Led by your officer' : squadStatus(q)}</div></div>`;
+  }).join('') : '<div style="color:#7d8470;padding:6px">No squads in the field. Build one at HQ →</div>');
+  const any = G.sel.length > 0;
+  document.querySelectorAll('#cmds button').forEach(b => b.disabled = !any || (b.dataset.c === 'reinf' && !G.sel.some(q => inHQ(q.px, q.pz, 0) && aliveMen(q).length < TYPES[q.type].men)));
+  $('field').disabled = P.dead || !P.officer.alive;
+}
+$('queue').addEventListener('mousedown', e => { const q = e.target.closest('.q'); if (!q) return; const i = +q.dataset.i, tm = G.teams[0]; tm.mp += TYPES[tm.queue[i]].cost; tm.queue.splice(i, 1); if (i === 0) tm.prodT = 0; });
+$('cards').addEventListener('mousedown', e => {
+  const c = e.target.closest('.card'); if (!c) return; const q = G.squads.find(s => s.id === +c.dataset.id); if (!q || q.player) return;
+  if (e.shiftKey) { if (!G.sel.includes(q)) G.sel.push(q); }
+  else if (G.sel.length === 1 && G.sel[0] === q) { cam.x = q.px; cam.z = q.pz; } // second click centres the camera
+  else G.sel = [q];
+});
+function updateFPSUI() {
+  const e = P.ent, w = WEAP[P.wpn], sq = e.sq;
+  $('dead').classList.toggle('hide', !P.dead);
+  if (P.dead) { $('dead').innerHTML = `You were killed<br><small style="font-size:15px;color:#ddd">New officer arrives at HQ in ${Math.ceil(P.respawn)}…</small>`; }
+  const nm = sq ? aliveMen(sq).length : 0;
+  $('role').textContent = sq ? `${TYPES[sq.type].name} · ${nm} ${nm === 1 ? 'man' : 'men'}` : 'Officer (no squad)';
+  const f = Math.max(0, e.hp / e.maxhp); $('hp').style.width = f * 100 + '%'; $('hp').style.background = hpCol(f);
+  const tags = []; const c = cover(e.x, e.z); if (c) tags.push(c === 'grass' ? 'In tall grass — harder to hit' : 'Behind a wall — harder to hit');
+  if (sq && sq.supp > MOVE_SUPP) tags.push('SUPPRESSED'); if (inHQ(e.x, e.z, 0)) tags.push('In HQ zone');
+  $('tags').textContent = tags.join(' · ');
+  $('wname').textContent = w.name;
+  $('ammo').textContent = P.rel > 0 ? 'Reloading…' : `${P.ammo[P.wpn]} / ${w.mag}`;
+  $('wsub').textContent = P.wpn === 'mortar' ? (P.set >= 1 ? `Range ${Math.round(mortarAim().r)} m — look up/down to adjust` : P.setting ? 'Setting up…' : 'Right-click to set up') :
+    P.wpn === 'hmg' ? (P.set >= 1 ? 'Set up — right-click to pack up' : P.setting ? (P.setTo ? 'Setting up…' : 'Packing up…') : 'Right-click to set up') :
+    P.wpn === 'rifle' || P.wpn === 'smg' ? 'Q: switch rifle / SMG' : '';
+  let pr = '';
+  if (!P.dead) {
+    if (e === P.officer) { const n = nearSquadMan(); if (n) pr = `E — join ${TYPES[n.sq.type].name}`; }
+    else pr = 'E — leave squad';
+    if (inHQ(e.x, e.z, 0)) pr = (pr ? pr + '   ·   ' : '') + 'Tab — take command';
+  }
+  $('prompt').classList.toggle('hide', !pr); $('prompt').textContent = pr;
+  $('vign').style.opacity = P.flash * 0.8; $('supv').style.opacity = sq && sq.supp > MOVE_SUPP ? 0.6 : 0;
+  $('hitm').style.opacity = P.hitm > 0 ? 1 : 0;
+  $('cross').style.opacity = P.wpn === 'mortar' || P.ads > 0.6 && P.wpn === 'rifle' ? 0.25 : 1;
+  $('mapov').classList.toggle('hide', !P.mapOpen); if (P.mapOpen) drawPaperMap();
+}
+
+// ---------- overlays ----------
+let ovlKind = 'title';
+function showOverlay(kind) {
+  ovlKind = kind; paused = true; $('ovl').classList.remove('hide'); document.body.classList.remove('playing');
+  const b = $('ovlbox');
+  if (kind === 'title') b.innerHTML = `<h1>SQUAD COMMAND</h1><p>Prototype of a co-op RTS / shooter. You are the commander <i>and</i> an officer on the ground — later these will be different players.</p>
+    <p>Hold more of the three ★ victory points than the enemy to drain its tickets. Holding sectors raises your manpower income.</p>
+    <div class="cols"><div><h3>COMMAND (top-down)</h3>
+    <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> build Riflemen / HMG / Mortar<br>Left-click / drag: select squads<br>Right-click: move (on an enemy: attack it)<br>
+    <kbd>M</kbd> move · <kbd>A</kbd> attack-move · <kbd>S</kbd> stop · <kbd>R</kbd> retreat · <kbd>F</kbd> reinforce at HQ<br>WASD / edges / middle-drag pan · wheel zoom<br><kbd>Tab</kbd> go down to the field as your officer</div>
+    <div><h3>FIELD (first person)</h3>WASD move · Shift sprint · mouse look · click fire<br>Right-click: aim, or set up the HMG / mortar<br><kbd>E</kbd> near one of your squads: join it and take its weapon — <kbd>E</kbd> again to leave<br>
+    <kbd>Q</kbd> rifle ↔ SMG (riflemen) · <kbd>R</kbd> reload · hold <kbd>M</kbd> paper map<br>No minimap, no radar. To command again, walk back into the HQ ring and press <kbd>Tab</kbd>.</div></div>
+    <p style="margin-top:10px">Tall grass and low walls give cover. Squads keep their last orders while you are in the field.</p>
+    <button class="go">Start (Enter)</button>`;
+  else if (kind === 'pause') b.innerHTML = `<h1>PAUSED</h1><p>Mouse released. Click to return to the field.</p><button class="go">Resume (Enter)</button>`;
+  else b.innerHTML = `<h1>${G.over === 'win' ? 'VICTORY' : 'DEFEAT'}</h1><p>${G.over === 'win' ? 'The enemy has run out of tickets.' : 'Your side has run out of tickets.'} Time: ${Math.floor(G.t / 60)}:${String(Math.floor(G.t % 60)).padStart(2, '0')}</p><button class="go">Play again (Enter)</button>`;
+  b.querySelector('.go').onclick = ovlAction;
+}
+function ovlAction() {
+  if (ovlKind === 'over') { newGame(); }
+  $('ovl').classList.add('hide'); paused = false; started = true; document.body.classList.add('playing');
+  if (mode === 'fps') gl.requestPointerLock();
+}
+function gameOver(win) { G.over = win ? 'win' : 'lose'; if (document.pointerLockElement) { switching = true; document.exitPointerLock(); } setMode('rts', true); showOverlay('over'); }
+
+// ---------- per-frame visuals ----------
+function syncMeshes(dt) {
+  for (const s of G.soldiers) {
+    const m = s.mesh;
+    if (!s.alive) { s.deadT += dt; if (s.deadT > 20) { unitsG.remove(m); unitsG.remove(s.ring); s.gone = true; } else m.visible = mode === 'fps' || s.team === 0 || G.vis[0].has(s); continue; }
+    m.position.set(s.x, 0, s.z); m.rotation.y = s.yaw; m.scale.setScalar(mode === 'rts' ? 1.5 : 1); // bigger figures from the command view
+    m.visible = !s.inactive && !(s.isPlayer && mode === 'fps') && (mode === 'fps' || s.team === 0 || G.vis[0].has(s));
+    s.ring.visible = mode === 'rts' && (!!s.sq && G.sel.includes(s.sq) || s.officer);
+    if (s.ring.visible) { s.ring.position.set(s.x, 0.08, s.z); s.ring.scale.setScalar(s.officer ? 1.6 : 1); }
+    if (s.tripod) { const up = s.isPlayer ? P.set >= 1 : s.sq && s.sq.setupT >= WEAP.hmg.setup; s.tripod.visible = up; s.gunG.children[0].visible = !up; }
+    if (s.tube) { const up = s.isPlayer ? P.set >= 1 : s.sq && s.sq.setupT >= WEAP.mortar.setup; s.tube.position.set(0, up ? 0.45 : 1.25, up ? 0.8 : -0.25); s.tube.rotation.x = up ? 0.5 : 0.2; }
+  }
+  G.soldiers = G.soldiers.filter(s => !s.gone);
+  // tracers
+  let n = 0;
+  for (const t of tracers) {
+    t.life -= dt; if (t.life <= 0 || (mode === 'rts' && !t.vis)) continue;
+    trPos.set(t.a, n * 6); trPos.set(t.b, n * 6 + 3); trCol.set(t.c, n * 6); trCol.set(t.c, n * 6 + 3); n++;
+  }
+  tracers = tracers.filter(t => t.life > 0);
+  trGeo.setDrawRange(0, n * 2); trGeo.attributes.position.needsUpdate = true; trGeo.attributes.color.needsUpdate = true;
+  booms = booms.filter(b => { b.life -= dt; const k = 1 - b.life / 0.6; b.m.scale.setScalar(1 + k * 5); b.m.material.opacity = b.life / 0.6; if (b.life <= 0) scene.remove(b.m); return b.life > 0; });
+  markers = markers.filter(m => { m.life -= dt; m.m.material.opacity = m.life; m.m.visible = mode === 'rts'; if (m.life <= 0) scene.remove(m.m); return m.life > 0; });
+  // capture flags + labels
+  G.points.forEach((p, i) => {
+    const v = pointVis[i]; v.flagM.color.setHex(p.own === 0 ? TEAMS[0].hex : p.own === 1 ? TEAMS[1].hex : 0xeeeeee);
+    v.g.children[1].rotation.y = Math.sin(G.t * 2 + i) * 0.25;
+    if (mode === 'rts') {
+      const s = toScreen(p.x, p.vp ? 8.5 : 6.5, p.z), col = p.own === 0 ? TEAMS[0].css : p.own === 1 ? TEAMS[1].css : '#eee';
+      v.lbl.style.display = s.ok ? '' : 'none'; v.lbl.style.left = s.x + 'px'; v.lbl.style.top = s.y + 'px';
+      const pc = Math.abs(p.prog), bc = p.prog > 0 ? TEAMS[0].css : TEAMS[1].css;
+      v.lbl.innerHTML = `<span style="color:${col}">${p.vp ? '★ ' : ''}${p.name}${p.contested ? ' ⚔' : ''}</span><div class="pb"><i style="width:${pc}%;background:${bc}"></i></div>`;
+    }
+  });
+}
+function updateShells(dt) {
+  shells = shells.filter(s => {
+    s.t += dt; const u = Math.min(1, s.t / s.T);
+    s.mesh.position.set(lerp(s.x0, s.x1, u), 1 + 4 * s.apex * u * (1 - u), lerp(s.z0, s.z1, u));
+    s.mesh.visible = mode === 'fps' || s.team === 0 || u > 0.7;
+    if (u >= 1) { scene.remove(s.mesh); explode(s.x1, s.z1, s.team, s.src); return false; }
+    return true;
+  });
+}
+function updateRTSCam(dt) {
+  const sp = cam.h * 0.9 * dt;
+  let dx = 0, dz = 0;
+  if (keys.KeyW || keys.ArrowUp) dz -= 1; if (keys.KeyS && !G.sel.length || keys.ArrowDown) dz += 1;
+  if (keys.KeyA && !G.pending && !G.sel.length || keys.ArrowLeft) dx -= 1; if (keys.KeyD || keys.ArrowRight) dx += 1;
+  if (mouse.in && !drag && !paused) { if (mouse.x < 6) dx -= 1; if (mouse.x > innerWidth - 6) dx += 1; if (mouse.y < 6) dz -= 1; if (mouse.y > innerHeight - 6) dz += 1; }
+  cam.x = clamp(cam.x + dx * sp, -HX, HX); cam.z = clamp(cam.z + dz * sp, -HZ - 20, HZ);
+  rtsCam.position.set(cam.x, cam.h, cam.z + cam.h * 0.62); rtsCam.lookAt(cam.x, 0, cam.z);
+}
+
+// ---------- main loop ----------
+function step(dt) {
+  G.t += dt;
+  if (P.officerDown != null && !P.officer.alive && !P.dead) { P.officerDown -= dt; if (P.officerDown <= 0) { P.officerDown = null; respawnOfficer(); } }
+  G.visT -= dt; if (G.visT <= 0) { G.visT = 0.25; computeVis(); }
+  for (const sq of G.squads) if (sq.alive) updateSquad(sq, dt);
+  G.squads = G.squads.filter(q => q.alive);
+  updateSoldierAI(P.officer, dt);
+  for (const s of G.soldiers) if (s.sq) updateSoldierAI(s, dt);
+  if (inHQ(P.officer.x, P.officer.z, 0) && P.officer.alive) P.officer.hp = Math.min(P.officer.maxhp, P.officer.hp + 10 * dt);
+  updateShells(dt);
+  updatePoints(dt);
+  updateEconomy(dt);
+  G.teams[1].aiT -= dt; if (G.teams[1].aiT <= 0) { G.teams[1].aiT = 1.5; aiBrain(); }
+  if (mode === 'fps') updateFPS(dt);
+}
+function resize() { renderer.setSize(innerWidth, innerHeight, false); rtsCam.aspect = fpsCam.aspect = innerWidth / innerHeight; rtsCam.updateProjectionMatrix(); fpsCam.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!paused) { let r = dt; while (r > 1e-6) { const h = Math.min(r, 1 / 60); step(h); r -= h; } }
+  if (mode === 'rts') updateRTSCam(dt);
+  syncMeshes(paused ? 0 : dt); updateVM(dt);
+  toastT -= dt; if (toastT <= 0) $('toast').style.opacity = 0;
+  G.uiT -= dt;
+  if (G.uiT <= 0) { G.uiT = 0.15; if (mode === 'rts') { updateRTSUI(); drawMini(); } }
+  if (mode === 'fps') updateFPSUI();
+  renderer.render(scene, mode === 'fps' ? fpsCam : rtsCam);
+  requestAnimationFrame(frame);
+}
+newGame(); showOverlay('title');
+window.__sc = { get G() { return G; }, P, step, order, queueBuild, joinSquad, leaveSquad, toField, toCommand, setMode, findPath, ovlAction, get mode() { return mode; }, spawnSquad, fpsCam, playerFire };
+requestAnimationFrame(frame);
+})();

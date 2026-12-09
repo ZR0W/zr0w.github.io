@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Squad Command – Webtools</title>
+<!-- Full-screen WebGL game with its own field-map theme: Simple.css is intentionally omitted (it would fight the
+     full-viewport canvas and overlays). three.js comes from cdnjs as the r128 global build (window.THREE). -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* olive field-map: khaki #d9c98f, allies blue #5aa0ff, axis red #ff6a55, panels #1c1f1a */
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#141612;color:#e8e4d4;font-family:"Chakra Petch",system-ui,sans-serif;font-size:13px;user-select:none;-webkit-user-select:none}
+canvas#gl{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+#msg{position:fixed;inset:0;display:grid;place-items:center;font-size:18px;color:#d9c98f}
+a.back{position:fixed;left:8px;top:8px;z-index:20;color:#d9c98f;background:#262a22;border:1px solid #4a503f;border-radius:14px;padding:3px 10px;text-decoration:none}
+body.playing a.back{display:none}
+.hide{display:none!important}
+.panel{background:rgba(24,27,22,.9);border:1px solid #454b3b;border-radius:8px}
+button{font:inherit;color:#e8e4d4;background:#2c3127;border:1px solid #556048;border-radius:6px;padding:5px 9px;cursor:pointer}
+button:hover:not(:disabled){background:#3a4233;border-color:#7d8a66}
+button:disabled{opacity:.4;cursor:default}
+button.on{background:#d9c98f;color:#1c1f1a}
+/* ---- RTS HUD ---- */
+#rts{position:fixed;inset:0;pointer-events:none;z-index:5}
+#rts>*{pointer-events:auto}
+#top{position:absolute;left:50%;top:6px;transform:translateX(-50%);display:flex;gap:16px;align-items:center;padding:6px 14px}
+#top .k{color:#9aa286;font-size:11px;margin-right:4px}
+#top b{font-size:16px}
+.tk{display:flex;align-items:center;gap:6px}
+.tk .bar{width:110px;height:9px;background:#333;border-radius:5px;overflow:hidden}
+.tk .bar i{display:block;height:100%}
+#field{position:absolute;right:8px;top:6px;padding:7px 12px;font-weight:700;background:#4a4227;border-color:#d9c98f;color:#f3e7b5}
+#mini{position:absolute;left:8px;bottom:8px;width:240px;height:168px;cursor:crosshair}
+#bottom{position:absolute;left:258px;right:8px;bottom:8px;display:flex;gap:8px;align-items:stretch}
+#cards{flex:1;padding:6px;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;min-height:112px}
+.card{width:150px;padding:5px 7px;border-radius:6px;background:#252a21;border:1px solid #454b3b;cursor:pointer}
+.card .n{font-weight:700}
+.card .hb{height:5px;background:#3a3a3a;border-radius:3px;margin:3px 0;overflow:hidden}.card .hb i{display:block;height:100%;background:#7fd16b}
+.card .st{font-size:11px;color:#b9c09f;min-height:14px}
+.card .st span{margin-right:5px}.st .sup{color:#ffb35a}.st .cov{color:#8fe37a}
+#cmds{padding:6px;display:grid;grid-template-columns:1fr 1fr;gap:5px;width:190px;align-content:start}
+#cmds .lbl,#build .lbl{grid-column:1/3;color:#9aa286;font-size:11px}
+#build{padding:6px;width:250px;display:flex;flex-direction:column;gap:5px}
+#build .row{display:flex;gap:5px}
+#build .row button{flex:1;text-align:left;line-height:1.2;padding:5px 7px}
+#build .row button small{display:block;color:#b9c09f;font-size:11px}
+#queue{display:flex;gap:4px;flex-wrap:wrap;min-height:26px}
+.q{position:relative;width:44px;height:24px;border-radius:4px;background:#2c3127;border:1px solid #556048;font-size:11px;display:grid;place-items:center;cursor:pointer;overflow:hidden}
+.q i{position:absolute;left:0;bottom:0;height:3px;background:#d9c98f}
+#labels{position:fixed;inset:0;pointer-events:none;z-index:4}
+.plbl{position:absolute;transform:translate(-50%,-100%);font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;background:rgba(20,22,18,.75);white-space:nowrap}
+.plbl .pb{height:3px;background:#444;margin-top:2px;border-radius:2px;overflow:hidden}.plbl .pb i{display:block;height:100%}
+#selbox{position:fixed;border:1px solid #9cff8a;background:rgba(156,255,138,.12);pointer-events:none;z-index:6}
+#hint{position:absolute;left:50%;top:48px;transform:translateX(-50%);padding:4px 10px;color:#f3e7b5}
+/* ---- FPS HUD ---- */
+#fps{position:fixed;inset:0;pointer-events:none;z-index:5}
+#cross{position:absolute;left:50%;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px}
+#cross:before,#cross:after{content:"";position:absolute;background:rgba(255,255,255,.85)}
+#cross:before{left:8px;top:0;width:2px;height:18px}#cross:after{top:8px;left:0;height:2px;width:18px}
+#hitm{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;opacity:0;font-size:26px;line-height:26px;text-align:center;color:#ff5a4a;font-weight:700}
+#vign{position:absolute;inset:0;box-shadow:inset 0 0 160px 60px rgba(190,0,0,.9);opacity:0}
+#supv{position:absolute;inset:0;box-shadow:inset 0 0 120px 40px rgba(0,0,0,.85);opacity:0}
+#hpbox{position:absolute;left:16px;bottom:16px;padding:8px 12px;min-width:200px}
+#hpbox .bar{height:8px;background:#3a3a3a;border-radius:4px;overflow:hidden;margin-top:4px}#hpbox .bar i{display:block;height:100%;background:#7fd16b}
+#role{font-weight:700;font-size:15px}
+#tags{font-size:11px;color:#b9c09f;margin-top:3px;min-height:14px}
+#wbox{position:absolute;right:16px;bottom:16px;padding:8px 12px;text-align:right;min-width:160px}
+#wname{font-weight:700;font-size:15px}#ammo{font-size:22px;font-weight:700}#wsub{font-size:11px;color:#b9c09f}
+#prompt{position:absolute;left:50%;bottom:110px;transform:translateX(-50%);padding:5px 12px;font-size:14px;color:#f3e7b5;white-space:nowrap}
+#keys{position:absolute;left:16px;top:12px;font-size:11px;color:#c6c9b5;padding:6px 10px;line-height:1.6}
+#mapov{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px solid #d9c98f;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+#dead{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font-size:26px;font-weight:700;color:#ff8a7a;text-shadow:0 2px 8px #000;text-align:center}
+#toast{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:9;padding:5px 12px;color:#f3e7b5;transition:opacity .3s;pointer-events:none}
+/* ---- overlay ---- */
+#ovl{position:fixed;inset:0;z-index:15;display:grid;place-items:center;background:rgba(10,12,9,.78)}
+#ovl .box{max-width:760px;padding:20px 26px;line-height:1.5}
+#ovl h1{margin:0 0 4px;color:#d9c98f;font-size:30px;letter-spacing:.03em}
+#ovl h3{margin:14px 0 4px;color:#d9c98f;font-size:14px}
+#ovl .cols{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}
+#ovl kbd{background:#2c3127;border:1px solid #556048;border-radius:4px;padding:0 5px;font:inherit;font-size:12px}
+#ovl .go{margin-top:16px;font-size:16px;padding:8px 20px;background:#4a4227;border-color:#d9c98f;color:#f3e7b5;font-weight:700}
+#ovl p{margin:4px 0;color:#cfd2bd}
+</style>
+</head>
+<body>
+<a class="back" href="../index.html">← Back</a>
+<div id="msg">Loading 3D engine…</div>
+<canvas id="gl"></canvas>
+<div id="labels"></div>
+<div id="selbox" class="hide"></div>
+
+<div id="rts" class="hide">
+  <div id="top" class="panel">
+    <div><span class="k">MANPOWER</span><b id="mp">0</b> <span id="inc" class="k"></span></div>
+    <div class="tk"><span class="k">YOU</span><b id="tk0">0</b><div class="bar"><i id="tb0" style="background:#5aa0ff"></i></div></div>
+    <div class="tk"><div class="bar" style="direction:rtl"><i id="tb1" style="background:#ff6a55"></i></div><b id="tk1">0</b><span class="k">ENEMY</span></div>
+    <div><span class="k">SECTORS</span><b id="sec">0</b></div>
+    <div><span class="k">SQUADS</span><b id="pop">0</b></div>
+  </div>
+  <button id="field" title="Leave the command post and go down to the field as your officer">⇥ Take the field <small>(Tab)</small></button>
+  <div id="hint" class="panel hide"></div>
+  <canvas id="mini" class="panel" width="240" height="168"></canvas>
+  <div id="bottom">
+    <div id="cards" class="panel"></div>
+    <div id="cmds" class="panel">
+      <div class="lbl">ORDERS</div>
+      <button data-c="move" title="Right-click also moves">Move <small>M</small></button>
+      <button data-c="amove" title="Move, but stop and fight anything in range">Attack <small>A</small></button>
+      <button data-c="stop">Stop <small>S</small></button>
+      <button data-c="retreat" title="Fall back to HQ, taking less damage">Retreat <small>R</small></button>
+      <button data-c="reinf" style="grid-column:1/3" title="Squads inside your HQ zone can buy back lost men">Reinforce <small>F</small></button>
+    </div>
+    <div id="build" class="panel">
+      <div class="lbl">HEADQUARTERS — BUILD</div>
+      <div class="row">
+        <button data-b="rifle">Riflemen <small id="c_rifle"></small></button>
+        <button data-b="hmg">HMG Team <small id="c_hmg"></small></button>
+        <button data-b="mortar">Mortar <small id="c_mortar"></small></button>
+      </div>
+      <div id="queue"></div>
+    </div>
+  </div>
+</div>
+
+<div id="fps" class="hide">
+  <div id="keys" class="panel">WASD move · Shift sprint · Click fire · Right-click aim / set up<br>E join / leave squad · R reload · Q rifle↔SMG · M map · Tab command (at HQ) · Esc pause</div>
+  <div id="cross"></div><div id="hitm">✕</div>
+  <div id="vign"></div><div id="supv"></div>
+  <div id="hpbox" class="panel"><div id="role"></div><div class="bar"><i id="hp"></i></div><div id="tags"></div></div>
+  <div id="wbox" class="panel"><div id="wname"></div><div id="ammo"></div><div id="wsub"></div></div>
+  <div id="prompt" class="panel hide"></div>
+  <canvas id="mapov" class="hide" width="700" height="490"></canvas>
+  <div id="dead" class="hide"></div>
+</div>
+
+<div id="toast" class="panel" style="opacity:0"></div>
+<div id="ovl"><div class="box panel" id="ovlbox"></div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="../js/squad-command.js"></script>
+</body>
+</html>
