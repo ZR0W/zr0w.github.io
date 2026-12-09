@@ -1,12 +1,12 @@
 // Squad Command: a single-player prototype of a co-op RTS / first-person shooter (three.js r128, global build).
 //
 // You are both the commander and an officer on the ground. In COMMAND mode (top-down) you spend manpower on
-// three squad types (Riflemen, HMG team, Mortar team), select them and give orders (move, attack-move, attack a
-// squad, stop, retreat, reinforce). Manpower ticks up faster the more sectors you hold; holding more of the three
+// three squad types (Riflemen, HMG team, Mortar team) and a Jeep, select them and give orders (move, attack-move,
+// attack a squad, stop, retreat, reinforce); hold Shift to queue orders as waypoints. Manpower ticks up faster the more sectors you hold; holding more of the three
 // victory points (★) than the enemy drains its tickets. In FIELD mode you are the officer in first person: no
 // minimap, no unit radar, just a paper map of the terrain (M). Walk up to one of your squads and press E to join
 // it — you take that squad's weapon (rifle/SMG, the HMG, the mortar) and the rest follow you. E again leaves the
-// squad and hands it back to the commander. To return to COMMAND you must walk back into the HQ zone (Tab).
+// squad and hands it back to the commander. Joining a Jeep puts you behind the wheel while its gunner keeps firing. To return to COMMAND you must walk back into the HQ zone (Tab).
 // Tall grass gives cover (enemies hit you less often); low walls do too. Tall buildings block line of sight.
 // Everything is one IIFE, no build step.
 (function () {
@@ -32,6 +32,9 @@ const TYPES = {
   rifle:  { name: 'Riflemen',    short: 'RIF', cost: 240, build: 12, men: 5, hp: 100, speed: 4.3, weapon: 'rifle' },
   hmg:    { name: 'HMG Team',    short: 'HMG', cost: 280, build: 15, men: 3, hp: 85,  speed: 3.5, weapon: 'rifle', heavy: 'hmg' },
   mortar: { name: 'Mortar Team', short: 'MOR', cost: 300, build: 17, men: 3, hp: 85,  speed: 3.5, weapon: 'rifle', heavy: 'mortar' },
+  // light vehicle: fast, mounted MG fires on the move, shrugs off small arms, gives cover to infantry beside it,
+  // and repairs itself after a while out of combat. It can't capture points.
+  jeep:   { name: 'Jeep',        short: 'JEP', cost: 250, build: 14, men: 1, hp: 260, speed: 9,   weapon: 'jeepmg', vehicle: true },
 };
 // range/dmg/rof/acc/supp drive AI shooting; spread/kick/auto/mag/reload drive the player's own gun
 const WEAP = {
@@ -39,9 +42,10 @@ const WEAP = {
   rifle:  { name: 'Rifle',          range: 38, dmg: 40, rof: 0.8, acc: 0.55, mag: 5,   reload: 2.2, spread: 0.003, kick: 0.05,  auto: false, supp: 0.04 },
   smg:    { name: 'Submachine gun', range: 20, dmg: 14, rof: 10,  acc: 0.5,  mag: 30,  reload: 2.0, spread: 0.03,  kick: 0.012, auto: true,  supp: 0.03 },
   hmg:    { name: 'Heavy MG',       range: 48, dmg: 16, rof: 9,   acc: 0.38, mag: 100, reload: 4.5, spread: 0.012, kick: 0.006, auto: true,  supp: 0.13, setup: 2.2 },
+  jeepmg: { name: 'Mounted MG',     range: 34, dmg: 10, rof: 7,   acc: 0.35, mag: 60,  reload: 3,   spread: 0.02,  kick: 0,     auto: true,  supp: 0.09 },
   mortar: { name: 'Mortar',         range: 75, min: 14, dmg: 95, radius: 5.5, rof: 0.3, mag: 1, reload: 3.0, kick: 0.08, auto: false, setup: 2 },
 };
-const SIGHT = 38, CAP_R = 9, POP = 8, MOVE_SUPP = 1;
+const SIGHT = 38, CAP_R = 9, POP = 8, MOVE_SUPP = 1, JEEP_COVER = 4, REPAIR_AFTER = 8, REPAIR_RATE = 14;
 const POINTS = [
   { x: -52, z: -42, name: 'Farm' }, { x: -52, z: 42, name: 'Mill' },
   { x: 0, z: 0, name: 'Crossroads', vp: 1 }, { x: 0, z: -50, name: 'Quarry', vp: 1 }, { x: 0, z: 50, name: 'Chapel', vp: 1 },
@@ -50,11 +54,11 @@ const POINTS = [
 // [x, z, width, depth, height]; height < 2.5 is a low wall: blocks movement, not sight, and gives cover next to it
 const BUILDINGS = [
   [-94, 0, 7, 14, 6], [94, 0, 7, 14, 6],
-  [-11, -9, 8, 6, 5], [11, 9, 8, 6, 5], [-9, 12, 10, 1.2, 1.4], [9, -12, 10, 1.2, 1.4], [13, -3, 1.2, 8, 1.4], [-13, 3, 1.2, 8, 1.4],
+  [-11, -9, 8, 6, 5], [11, 9, 8, 6, 5], [-9, 12, 10, 1.2, 1.15], [9, -12, 10, 1.2, 1.15], [13, -3, 1.2, 8, 1.15], [-13, 3, 1.2, 8, 1.15],
   [-9, -55, 9, 6, 5], [9, -44, 6, 6, 4], [9, 55, 9, 6, 5], [-9, 44, 6, 6, 4],
-  [-60, -32, 8, 5, 4], [-42, -48, 1.2, 10, 1.4], [-60, 32, 8, 5, 4], [-42, 48, 1.2, 10, 1.4],
-  [60, 32, 8, 5, 4], [42, 48, 1.2, 10, 1.4], [60, -32, 8, 5, 4], [42, -48, 1.2, 10, 1.4],
-  [-28, 0, 1.2, 16, 1.4], [28, 0, 1.2, 16, 1.4], [-26, -62, 14, 1.2, 1.4], [26, 62, 14, 1.2, 1.4], [-26, 62, 14, 1.2, 1.4], [26, -62, 14, 1.2, 1.4],
+  [-60, -32, 8, 5, 4], [-42, -48, 1.2, 10, 1.15], [-60, 32, 8, 5, 4], [-42, 48, 1.2, 10, 1.15],
+  [60, 32, 8, 5, 4], [42, 48, 1.2, 10, 1.15], [60, -32, 8, 5, 4], [42, -48, 1.2, 10, 1.15],
+  [-28, 0, 1.2, 16, 1.15], [28, 0, 1.2, 16, 1.15], [-26, -62, 14, 1.2, 1.15], [26, 62, 14, 1.2, 1.15], [-26, 62, 14, 1.2, 1.15], [26, -62, 14, 1.2, 1.15],
   [-34, 30, 5, 5, 4], [34, -30, 5, 5, 4], [-70, 18, 6, 4, 4], [70, -18, 6, 4, 4],
 ];
 // tall-grass ellipses [x, z, rx, rz]
@@ -80,7 +84,10 @@ const los = (ax, az, bx, bz) => { for (const o of OBS) if (!o.low && segBox(ax, 
 const clearPath = (ax, az, bx, bz) => { for (const o of OBS) if (segBox(ax, az, bx, bz, o, 0.8)) return false; return true; };
 const inGrass = (x, z) => GRASS.some(([gx, gz, rx, rz]) => ((x - gx) / rx) ** 2 + ((z - gz) / rz) ** 2 < 1);
 const nearLow = (x, z) => OBS.some(o => o.low && x > o.x0 - 1.6 && x < o.x1 + 1.6 && z > o.z0 - 1.6 && z < o.z1 + 1.6);
-const cover = (x, z) => inGrass(x, z) ? 'grass' : nearLow(x, z) ? 'wall' : null;
+let VEH = []; // live vehicles, refreshed every step
+const nearJeep = (x, z, t) => VEH.some(v => v.team === t && dd2(v.x, v.z, x, z) < JEEP_COVER * JEEP_COVER);
+const cover = (x, z, t) => inGrass(x, z) ? 'grass' : nearLow(x, z) ? 'wall' : t != null && nearJeep(x, z, t) ? 'jeep' : null;
+const COVER_NAME = { grass: 'Tall grass', wall: 'Wall', jeep: 'Jeep' };
 function pushOut(e, r) {
   for (const o of OBS) {
     if (e.x > o.x0 - r && e.x < o.x1 + r && e.z > o.z0 - r && e.z < o.z1 + r) {
@@ -145,13 +152,18 @@ function findPath(sx, sz, tx, tz) {
 // ---------- renderer & scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
-const SKY = 0xa9c4d2; scene.background = new THREE.Color(SKY);
-const fpsFog = new THREE.Fog(SKY, 50, 190);
+const SKY = 0xc8d8d6;
+scene.background = (() => { const c = document.createElement('canvas'); c.width = 2; c.height = 256; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256);
+  gr.addColorStop(0, '#5b8bbd'); gr.addColorStop(0.55, '#a7c3d6'); gr.addColorStop(1, '#d4ddd2'); g.fillStyle = gr; g.fillRect(0, 0, 2, 256); return new THREE.CanvasTexture(c); })();
+const fpsFog = new THREE.Fog(SKY, 60, 230);
 const rtsCam = new THREE.PerspectiveCamera(45, 1, 1, 900);
-const fpsCam = new THREE.PerspectiveCamera(75, 1, 0.05, 700); fpsCam.rotation.order = 'YXZ'; scene.add(fpsCam);
+const fpsCam = new THREE.PerspectiveCamera(85, 1, 0.05, 700); fpsCam.rotation.order = 'YXZ'; scene.add(fpsCam);
 scene.add(new THREE.HemisphereLight(0xe6f2ff, 0x50603a, 0.55));
-const sun = new THREE.DirectionalLight(0xfff4dd, 0.55); sun.position.set(-60, 120, 40); scene.add(sun);
+const sun = new THREE.DirectionalLight(0xfff4dd, 0.62); sun.position.set(-60, 120, 40); scene.add(sun); scene.add(sun.target);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0008;
+Object.assign(sun.shadow.camera, { left: -135, right: 135, top: 135, bottom: -135, near: 20, far: 360 }); sun.shadow.camera.updateProjectionMatrix();
 
 // ground texture (5 px per metre): plains, roads, tall grass, footprints
 const GPX = 5, gcv = document.createElement('canvas'); gcv.width = MW * GPX; gcv.height = MH * GPX;
@@ -164,6 +176,9 @@ const wx = x => (x + HX) * GPX, wz = z => (z + HZ) * GPX;
   for (const road of [[[-86, 0], [-52, -42], [0, -50], [52, -42], [86, 0]], [[-86, 0], [-52, 42], [0, 50], [52, 42], [86, 0]], [[-86, 0], [0, 0], [86, 0]], [[0, -50], [0, 50]]]) {
     g.beginPath(); road.forEach(([x, z], i) => i ? g.lineTo(wx(x), wz(z)) : g.moveTo(wx(x), wz(z))); g.stroke();
   }
+  g.strokeStyle = 'rgba(120,100,70,.35)'; g.lineWidth = 3; g.setLineDash([14, 6]);
+  for (const road of [[[-86, 0], [0, 0], [86, 0]]]) for (const off of [-0.8, 0.8]) { g.beginPath(); road.forEach(([x, z], i) => i ? g.lineTo(wx(x), wz(z + off)) : g.moveTo(wx(x), wz(z + off))); g.stroke(); }
+  g.setLineDash([]); g.lineWidth = 4 * GPX;
   for (const [x, z, rx, rz] of GRASS) {
     g.fillStyle = '#5c7f37'; g.beginPath(); g.ellipse(wx(x), wz(z), rx * GPX, rz * GPX, 0, 0, TAU); g.fill();
     for (let i = 0; i < rx * rz * 6; i++) {
@@ -176,7 +191,7 @@ const wx = x => (x + HX) * GPX, wz = z => (z + HZ) * GPX;
 })();
 const groundTex = new THREE.CanvasTexture(gcv); groundTex.anisotropy = 8;
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(MW, MH).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: groundTex }));
-scene.add(ground);
+ground.receiveShadow = true; scene.add(ground);
 const outer = new THREE.Mesh(new THREE.PlaneGeometry(1400, 1400).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x8f955c }));
 outer.position.y = -0.05; scene.add(outer);
 
@@ -209,28 +224,54 @@ function drawTerritory() {
 (function decor() {
   const pts = [];
   for (const [x, z, rx, rz] of GRASS) for (let i = 0; i < rx * rz * 1.6; i++) { const a = Math.random() * TAU, r = Math.sqrt(Math.random()); pts.push([x + Math.cos(a) * r * rx, z + Math.sin(a) * r * rz]); }
-  const im = new THREE.InstancedMesh(new THREE.ConeGeometry(0.22, 1.1, 4), new THREE.MeshLambertMaterial({ color: 0x5f8a36 }), pts.length);
+  const im = new THREE.InstancedMesh(new THREE.ConeGeometry(0.22, 1.1, 4), new THREE.MeshLambertMaterial({ color: 0xffffff }), pts.length);
+  const gc = new THREE.Color(); im.receiveShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
-  pts.forEach(([x, z], i) => { const k = rnd(0.7, 1.4); s.set(k, k * rnd(0.8, 1.3), k); q.setFromAxisAngle(new THREE.Vector3(rnd(-1, 1), 0, rnd(-1, 1)).normalize(), rnd(0, 0.35)); m.compose(new THREE.Vector3(x, 0.45 * s.y, z), q, s); im.setMatrixAt(i, m); });
+  pts.forEach(([x, z], i) => { const k = rnd(0.7, 1.4); s.set(k, k * rnd(0.8, 1.3), k); q.setFromAxisAngle(new THREE.Vector3(rnd(-1, 1), 0, rnd(-1, 1)).normalize(), rnd(0, 0.35)); m.compose(new THREE.Vector3(x, 0.45 * s.y, z), q, s); im.setMatrixAt(i, m); gc.setHSL(rnd(0.22, 0.29), rnd(0.35, 0.5), rnd(0.28, 0.4)); im.setColorAt(i, gc); });
   scene.add(im);
   const wallM = new THREE.MeshLambertMaterial({ color: 0xc9bc9c }), roofM = new THREE.MeshLambertMaterial({ color: 0x8a4b36 }), lowM = new THREE.MeshLambertMaterial({ color: 0x9a948a });
+  const winM = new THREE.MeshLambertMaterial({ color: 0x343a40 }), doorM = new THREE.MeshLambertMaterial({ color: 0x5a3c22 }), capM = new THREE.MeshLambertMaterial({ color: 0x7c776e });
+  const add = (geo, mat, x, y, z) => { const b = new THREE.Mesh(geo, mat); b.position.set(x, y, z); b.castShadow = b.receiveShadow = true; scene.add(b); return b; };
   for (const o of OBS) {
-    const w = o.x1 - o.x0, d = o.z1 - o.z0;
-    const b = new THREE.Mesh(new THREE.BoxGeometry(w, o.h, d), o.low ? lowM : wallM); b.position.set((o.x0 + o.x1) / 2, o.h / 2, (o.z0 + o.z1) / 2); scene.add(b);
-    if (!o.low) { const r = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.5, d + 0.6), roofM); r.position.set(b.position.x, o.h + 0.25, b.position.z); scene.add(r); }
+    const w = o.x1 - o.x0, d = o.z1 - o.z0, cx = (o.x0 + o.x1) / 2, cz = (o.z0 + o.z1) / 2;
+    add(new THREE.BoxGeometry(w, o.h, d), o.low ? lowM : wallM, cx, o.h / 2, cz);
+    if (o.low) { add(new THREE.BoxGeometry(w + 0.15, 0.12, d + 0.15), capM, cx, o.h + 0.06, cz); continue; }
+    add(new THREE.BoxGeometry(w + 0.6, 0.5, d + 0.6), roofM, cx, o.h + 0.25, cz);
+    add(new THREE.BoxGeometry(0.6, 1.4, 0.6), capM, cx + w * 0.3, o.h + 0.9, cz - d * 0.2);
+    // windows on all four faces, a door on the side facing the map centre
+    for (const [len, along, nx, nz] of [[w, 'x', 0, 1], [w, 'x', 0, -1], [d, 'z', 1, 0], [d, 'z', -1, 0]]) {
+      const n = Math.max(1, Math.floor(len / 2.6));
+      for (let k = 0; k < n; k++) {
+        const t = (k + 0.5) / n * len - len / 2;
+        const px = along === 'x' ? cx + t : cx + nx * (w / 2 + 0.03), pz = along === 'z' ? cz + t : cz + nz * (d / 2 + 0.03);
+        const geo = along === 'x' ? new THREE.BoxGeometry(0.8, 0.9, 0.06) : new THREE.BoxGeometry(0.06, 0.9, 0.8);
+        add(geo, winM, px, o.h * 0.62, pz);
+      }
+    }
+    const toC = Math.abs(cx) > Math.abs(cz) ? [-Math.sign(cx), 0] : [0, -Math.sign(cz) || 1];
+    add(toC[0] ? new THREE.BoxGeometry(0.06, 2, 1.1) : new THREE.BoxGeometry(1.1, 2, 0.06), doorM, cx + toC[0] * (w / 2 + 0.04), 1, cz + toC[1] * (d / 2 + 0.04));
   }
+  // treeline outside the playable area (scenery only)
+  const tp = []; while (tp.length < 520) { const x = rnd(-HX - 50, HX + 50), z = rnd(-HZ - 50, HZ + 50); if (Math.abs(x) > HX + 4 || Math.abs(z) > HZ + 4) tp.push([x, z, rnd(0.8, 1.7)]); }
+  const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.25, 2.2, 6), new THREE.MeshLambertMaterial({ color: 0x5a4632 }), tp.length);
+  const crown = new THREE.InstancedMesh(new THREE.ConeGeometry(1.7, 5, 7), new THREE.MeshLambertMaterial({ color: 0xffffff }), tp.length);
+  tp.forEach(([x, z, k], i) => { m.compose(new THREE.Vector3(x, 1.1 * k, z), q.set(0, 0, 0, 1), s.set(k, k, k)); trunk.setMatrixAt(i, m);
+    m.compose(new THREE.Vector3(x, 4.3 * k, z), q, s.set(k, k * rnd(0.9, 1.3), k)); crown.setMatrixAt(i, m); gc.setHSL(rnd(0.24, 0.32), rnd(0.3, 0.45), rnd(0.18, 0.27)); crown.setColorAt(i, gc); });
+  scene.add(trunk, crown);
   // HQ flags + zone rings
   HQ.forEach((h, t) => {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 10), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.set(h.x, 5, h.z + 10); scene.add(pole);
     const fl = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.6), new THREE.MeshLambertMaterial({ color: TEAMS[t].hex, side: THREE.DoubleSide })); fl.position.set(h.x + 1.3, 9, h.z + 10); scene.add(fl);
     const ring = new THREE.Mesh(new THREE.RingGeometry(h.r - 0.4, h.r, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: TEAMS[t].hex, transparent: true, opacity: 0.5 })); ring.position.set(h.x, 0.06, h.z); scene.add(ring);
+    // sandbag ring around the HQ flag
+    for (let k = 0; k < 14; k++) { const a = k / 14 * TAU; const sb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.45, 0.55), new THREE.MeshLambertMaterial({ color: 0xa8976c })); sb.position.set(h.x + Math.cos(a) * 2.2, 0.23, h.z + 10 + Math.sin(a) * 2.2); sb.rotation.y = -a; sb.castShadow = true; scene.add(sb); }
   });
 })();
 
 // capture point visuals
 const pointVis = POINTS.map(p => {
   const g = new THREE.Group(); g.position.set(p.x, 0, p.z);
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, p.vp ? 8 : 6), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.y = p.vp ? 4 : 3; g.add(pole);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, p.vp ? 8 : 6), new THREE.MeshLambertMaterial({ color: 0xdddddd })); pole.position.y = p.vp ? 4 : 3; pole.castShadow = true; g.add(pole);
   const flagM = new THREE.MeshLambertMaterial({ color: 0xeeeeee, side: THREE.DoubleSide });
   const flag = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.3), flagM); flag.position.set(1, p.vp ? 7.3 : 5.3, 0); g.add(flag);
   const ringM = new THREE.MeshBasicMaterial({ color: p.vp ? 0xffd24a : 0xffffff, transparent: true, opacity: 0.55 });
@@ -244,7 +285,9 @@ const pointVis = POINTS.map(p => {
 const GEO = {
   legs: new THREE.BoxGeometry(0.42, 0.85, 0.28), body: new THREE.BoxGeometry(0.52, 0.72, 0.32), head: new THREE.SphereGeometry(0.15, 8, 6),
   helm: new THREE.SphereGeometry(0.2, 10, 6, 0, TAU, 0, Math.PI / 2), cap: new THREE.CylinderGeometry(0.2, 0.18, 0.14, 10),
-  gun: new THREE.BoxGeometry(0.07, 0.07, 0.9), hmg: new THREE.BoxGeometry(0.13, 0.15, 1.2), leg3: new THREE.CylinderGeometry(0.025, 0.025, 0.9),
+  gun: new THREE.BoxGeometry(0.07, 0.07, 0.9), hmg: new THREE.BoxGeometry(0.13, 0.15, 1.2), leg3: new THREE.CylinderGeometry(0.025, 0.025, 1.25),
+  leg: new THREE.BoxGeometry(0.19, 0.86, 0.24).translate(0, -0.43, 0), arm: new THREE.BoxGeometry(0.12, 0.55, 0.12).translate(0, -0.26, 0), pack: new THREE.BoxGeometry(0.4, 0.45, 0.18),
+  wheel: new THREE.CylinderGeometry(0.38, 0.38, 0.3, 14).rotateZ(Math.PI / 2),
   tube: new THREE.CylinderGeometry(0.07, 0.08, 1.05, 8), ring: new THREE.RingGeometry(0.5, 0.65, 18).rotateX(-Math.PI / 2),
 };
 const MAT = {
@@ -252,32 +295,69 @@ const MAT = {
   team: TEAMS.map(t => new THREE.MeshLambertMaterial({ color: t.hex })), dark: TEAMS.map(t => new THREE.MeshLambertMaterial({ color: t.dark })),
   sel: new THREE.MeshBasicMaterial({ color: 0x9cff8a, transparent: true, opacity: 0.85, depthWrite: false }),
   offRing: new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.9, depthWrite: false }),
+  pack: new THREE.MeshLambertMaterial({ color: 0x5c5438 }), tire: new THREE.MeshLambertMaterial({ color: 0x1d1d1d }),
+  glass: new THREE.MeshLambertMaterial({ color: 0xa8c4d4, transparent: true, opacity: 0.35 }),
 };
 const unitsG = new THREE.Group(); scene.add(unitsG);
 function makeMan(s) {
+  if (s.vehicle) return makeJeep(s);
   const g = new THREE.Group(), t = s.team;
-  const legs = new THREE.Mesh(GEO.legs, MAT.dark[t]); legs.position.y = 0.43; g.add(legs);
+  const legs = [-0.11, 0.11].map(x => { const l = new THREE.Mesh(GEO.leg, MAT.dark[t]); l.position.set(x, 0.86, 0); g.add(l); return l; });
+  if (!s.officer) { const pk = new THREE.Mesh(GEO.pack, MAT.pack); pk.position.set(0, 1.25, -0.25); g.add(pk); }
+  for (const [x, r] of [[-0.32, -1.0], [0.32, -1.3]]) { const a = new THREE.Mesh(GEO.arm, s.officer ? MAT.dark[t] : MAT.team[t]); a.position.set(x, 1.5, 0.02); a.rotation.x = r; g.add(a); }
   const body = new THREE.Mesh(GEO.body, s.officer ? MAT.dark[t] : MAT.team[t]); body.position.y = 1.2; g.add(body);
   const head = new THREE.Mesh(GEO.head, MAT.skin); head.position.y = 1.7; g.add(head);
   const hat = new THREE.Mesh(s.officer ? GEO.cap : GEO.helm, s.officer ? MAT.gold : MAT.dark[t]); hat.position.y = s.officer ? 1.86 : 1.74; g.add(hat);
   const gun = new THREE.Group(); g.add(gun);
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
   unitsG.add(g);
   const ring = new THREE.Mesh(GEO.ring, s.officer ? MAT.offRing : MAT.sel); ring.visible = false; ring.renderOrder = 2; unitsG.add(ring);
-  s.mesh = g; s.gunG = gun; s.ring = ring; setGun(s);
+  s.mesh = g; s.gunG = gun; s.ring = ring; s.legs = legs; setGun(s);
+}
+function makeJeep(s) {
+  const g = new THREE.Group(), t = s.team;
+  const bodyM = new THREE.MeshLambertMaterial({ color: t ? 0x6e5c3b : 0x55633a }); s.bodyM = bodyM;
+  const box = (w, h, d, x, y, z, m, par) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); (par || g).add(b); return b; };
+  box(1.6, 0.5, 3.3, 0, 0.78, 0, bodyM); box(1.5, 0.32, 1.15, 0, 1.08, 1.05, bodyM);           // tub, bonnet
+  box(0.5, 0.06, 0.5, 0, 1.25, 1.1, MAT.team[t]);                                             // side marking on the bonnet
+  box(1.55, 0.05, 0.05, 0, 1.5, 0.45, MAT.gun); box(0.05, 0.36, 0.05, 0.75, 1.32, 0.45, MAT.gun); box(0.05, 0.36, 0.05, -0.75, 1.32, 0.45, MAT.gun); // low windscreen
+  box(1.45, 0.3, 0.03, 0, 1.33, 0.46, MAT.glass);
+  box(0.5, 0.35, 0.5, 0.42, 1.12, -0.2, MAT.pack); box(0.5, 0.35, 0.5, -0.42, 1.12, -0.2, MAT.pack);
+  for (const [x, z] of [[0.86, 1.1], [-0.86, 1.1], [0.86, -1.1], [-0.86, -1.1]]) { const w = new THREE.Mesh(GEO.wheel, MAT.tire); w.position.set(x, 0.38, z); g.add(w); }
+  const spare = new THREE.Mesh(GEO.wheel, MAT.tire); spare.rotation.y = Math.PI / 2; spare.position.set(0, 0.95, -1.75); g.add(spare);
+  // steering wheel and driver
+  const sw = new THREE.Group(); sw.position.set(0.42, 1.42, 0.22); sw.rotation.x = -1.1; g.add(sw);
+  const swr = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.025, 6, 16), MAT.gun); sw.add(swr); s.swheel = swr;
+  const drv = new THREE.Group(); g.add(drv); s.driver = drv;
+  box(0.46, 0.55, 0.3, 0.42, 1.5, -0.2, MAT.team[t], drv); const dh = new THREE.Mesh(GEO.head, MAT.skin); dh.position.set(0.42, 1.92, -0.2); drv.add(dh);
+  const dhh = new THREE.Mesh(GEO.helm, MAT.dark[t]); dhh.position.set(0.42, 1.96, -0.2); drv.add(dhh);
+  // pintle MG with a gunner standing behind it
+  const tur = new THREE.Group(); tur.position.set(0, 1.0, -0.9); g.add(tur); s.turret = tur;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.9), MAT.gun); pole.position.y = 0.45; tur.add(pole);
+  box(0.12, 0.15, 1.1, 0, 0.98, 0.35, MAT.gun, tur); box(0.14, 0.18, 0.14, -0.12, 0.92, 0.25, new THREE.MeshLambertMaterial({ color: 0x55613f }), tur);
+  box(0.48, 0.7, 0.3, 0, 0.75, -0.42, MAT.team[t], tur);
+  const gh = new THREE.Mesh(GEO.head, MAT.skin); gh.position.set(0, 1.28, -0.42); tur.add(gh);
+  const ghh = new THREE.Mesh(GEO.helm, MAT.dark[t]); ghh.position.set(0, 1.32, -0.42); tur.add(ghh);
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  unitsG.add(g);
+  const ring = new THREE.Mesh(GEO.ring, MAT.sel); ring.visible = false; ring.renderOrder = 2; unitsG.add(ring);
+  s.mesh = g; s.gunG = new THREE.Group(); s.ring = ring;
 }
 function setGun(s) {
+  if (s.vehicle) return;
   const g = s.gunG; while (g.children.length) g.remove(g.children[0]);
   if (s.w === 'hmg') {
-    const b = new THREE.Mesh(GEO.hmg, MAT.gun); b.position.set(0.22, 1.1, 0.35); g.add(b);
+    const b = new THREE.Mesh(GEO.hmg, MAT.gun); b.position.set(0.12, 1.2, 0.4); g.add(b);
     s.tripod = new THREE.Group();
-    for (let k = 0; k < 3; k++) { const l = new THREE.Mesh(GEO.leg3, MAT.gun); const a = k * TAU / 3; l.position.set(Math.sin(a) * 0.3, 0.4, 0.9 + Math.cos(a) * 0.3); l.rotation.set(Math.cos(a) * 0.4, 0, -Math.sin(a) * 0.4); s.tripod.add(l); }
-    const b2 = new THREE.Mesh(GEO.hmg, MAT.gun); b2.position.set(0, 0.85, 1.1); s.tripod.add(b2);
+    for (let k = 0; k < 3; k++) { const l = new THREE.Mesh(GEO.leg3, MAT.gun); const a = k * TAU / 3; l.position.set(Math.sin(a) * 0.3, 0.56, 1.1 + Math.cos(a) * 0.3); l.rotation.set(Math.cos(a) * 0.35, 0, -Math.sin(a) * 0.35); s.tripod.add(l); }
+    const b2 = new THREE.Mesh(GEO.hmg, MAT.gun); b2.position.set(0, 1.15, 1.1); s.tripod.add(b2);
     s.tripod.visible = false; g.add(s.tripod);
   } else if (s.w === 'mortar') {
-    const t = new THREE.Mesh(GEO.tube, MAT.gun); t.position.set(0, 1.25, -0.25); t.rotation.x = 0.2; g.add(t); s.tube = t;
+    const t = new THREE.Mesh(GEO.tube, MAT.gun); t.position.set(0, 1.25, -0.4); t.rotation.x = 0.2; g.add(t); s.tube = t;
   } else {
-    const b = new THREE.Mesh(GEO.gun, MAT.gun); b.position.set(0.22, 1.15, 0.3); if (s.w === 'pistol') b.scale.z = 0.35; g.add(b);
+    const b = new THREE.Mesh(GEO.gun, MAT.gun); b.position.set(0.1, 1.27, 0.42); if (s.w === 'pistol') { b.scale.z = 0.35; b.position.z = 0.5; } if (s.w === 'smg') b.scale.z = 0.65; g.add(b);
   }
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
 }
 
 // tracers (one dynamic LineSegments), shells, explosions, move markers
@@ -290,7 +370,28 @@ function tracer(ax, ay, az, bx, by, bz, team, vis) {
   tracers.push({ a: [ax, ay, az], b: [bx, by, bz], life: 0.07, c: team ? [1, 0.55, 0.35] : [1, 0.95, 0.6], vis });
 }
 const shellGeo = new THREE.SphereGeometry(0.18, 6, 4), boomGeo = new THREE.SphereGeometry(1, 12, 8);
-let shells = [], booms = [], markers = [];
+let shells = [], booms = [], markers = [], smokes = [], craters = [];
+const flashTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,225,1)'); gr.addColorStop(0.3, 'rgba(255,205,90,.85)'); gr.addColorStop(1, 'rgba(255,120,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+const flashes = []; let flashI = 0;
+for (let i = 0; i < 48; i++) { const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); f.visible = false; f.userData = { life: 0, vis: true }; scene.add(f); flashes.push(f); }
+function flash(x, y, z, size, vis) { const f = flashes[flashI++ % flashes.length]; f.position.set(x, y, z); f.scale.setScalar(size * rnd(0.8, 1.2)); f.userData.life = 0.05; f.userData.vis = vis; f.visible = true; }
+const smokeGeo = new THREE.SphereGeometry(1, 8, 6), craterGeo = new THREE.CircleGeometry(1.7, 18).rotateX(-Math.PI / 2);
+function fireball(x, z, k, vis) {
+  const m = new THREE.Mesh(boomGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, depthWrite: false }));
+  m.position.set(x, 0.5, z); m.scale.setScalar(k); scene.add(m); booms.push({ m, life: 0.6, k });
+  for (let i = 0; i < 5; i++) { const sm = new THREE.Mesh(smokeGeo, new THREE.MeshLambertMaterial({ color: i % 2 ? 0x55514a : 0x77726a, transparent: true, depthWrite: false }));
+    sm.position.set(x + rnd(-1, 1) * k, rnd(0.5, 1.5), z + rnd(-1, 1) * k); scene.add(sm); smokes.push({ m: sm, life: rnd(1.8, 2.8), max: 2.8, vy: rnd(0.8, 1.8), k: k * rnd(0.7, 1.2) }); }
+  const c = new THREE.Mesh(craterGeo, new THREE.MeshBasicMaterial({ color: 0x2b2418, transparent: true, opacity: 0.5, depthWrite: false }));
+  c.position.set(x, 0.03 + craters.length * 0.0004, z); c.scale.setScalar(k * rnd(0.8, 1.1)); scene.add(c); craters.push(c);
+  if (craters.length > 40) scene.remove(craters.shift());
+}
+const WP_MAX = 600, wpPos = new Float32Array(WP_MAX * 6), wpCol = new Float32Array(WP_MAX * 6), dotPos = new Float32Array(WP_MAX * 3), dotCol = new Float32Array(WP_MAX * 3);
+const wpGeo = new THREE.BufferGeometry(); wpGeo.setAttribute('position', new THREE.BufferAttribute(wpPos, 3)); wpGeo.setAttribute('color', new THREE.BufferAttribute(wpCol, 3));
+const wpLines = new THREE.LineSegments(wpGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.75, depthTest: false })); wpLines.frustumCulled = false; wpLines.renderOrder = 3; scene.add(wpLines);
+const dotGeo = new THREE.BufferGeometry(); dotGeo.setAttribute('position', new THREE.BufferAttribute(dotPos, 3)); dotGeo.setAttribute('color', new THREE.BufferAttribute(dotCol, 3));
+const wpDots = new THREE.Points(dotGeo, new THREE.PointsMaterial({ size: 8, sizeAttenuation: false, vertexColors: true, depthTest: false })); wpDots.frustumCulled = false; wpDots.renderOrder = 3; scene.add(wpDots);
+const WP_COL = { move: [0.6, 1, 0.55], amove: [1, 0.62, 0.3], attack: [1, 0.35, 0.3], retreat: [1, 0.9, 0.35] };
 function marker(x, z, color) {
   const m = new THREE.Mesh(new THREE.RingGeometry(0.6, 1.0, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
   m.position.set(x, 0.1, z); scene.add(m); markers.push({ m, life: 0.8 });
@@ -321,36 +422,46 @@ const listener = () => mode === 'fps' && P.ent ? P.ent : { x: cam.x, z: cam.z };
 let G, mode = 'rts', paused = true, started = false;
 const cam = { x: -50, z: 0, h: 95 };
 const P = { ent: null, officer: null, yaw: Math.PI / 2, pitch: 0, wpn: 'pistol', ammo: {}, cd: 0, rel: 0, ads: 0, set: 0, setting: false, setDir: 0,
-  dead: false, respawn: 0, mdown: false, trig: false, rmb: false, kick: 0, bob: 0, flash: 0, hitm: 0, mapOpen: false };
+  dead: false, respawn: 0, mdown: false, trig: false, rmb: false, kick: 0, bob: 0, flash: 0, hitm: 0, mapOpen: false, drive: false, vel: 0, look: 0, steer: 0 };
 
 function newGame() {
   while (unitsG.children.length) unitsG.remove(unitsG.children[0]);
   for (const s of shells) scene.remove(s.mesh); for (const b of booms) scene.remove(b.m); for (const m of markers) scene.remove(m.m);
-  shells = []; booms = []; markers = []; tracers = [];
+  for (const x of smokes) scene.remove(x.m); for (const c of craters) scene.remove(c);
+  shells = []; booms = []; markers = []; tracers = []; smokes = []; craters = []; VEH = [];
   G = { t: 0, sid: 1, teams: [0, 1].map(() => ({ mp: 400, queue: [], prodT: 0, tickets: 300, aiT: 1, hqCd: 0 })), squads: [], soldiers: [],
     points: POINTS.map(p => ({ ...p, own: -1, prog: 0 })), vis: [new Set(), new Set()], visT: 0, over: null, sel: [], pending: null, uiT: 0 };
   P.officer = mkSoldier(0, null, 'pistol', 100, HQ[0].x + 2, HQ[0].z + 4); P.officer.officer = true;
   P.officer.mesh.parent.remove(P.officer.mesh); P.officer.ring.parent.remove(P.officer.ring); makeMan(P.officer);
-  P.ent = P.officer; P.wpn = 'pistol'; P.dead = false; P.set = 0; P.setting = false; P.ammo = {}; refill();
+  P.ent = P.officer; P.wpn = 'pistol'; P.dead = false; P.set = 0; P.setting = false; P.drive = false; P.ammo = {}; refill();
   // each side starts with one rifle squad near its HQ
   spawnSquad(0, 'rifle', HQ[0].x + 12, 0); spawnSquad(1, 'rifle', HQ[1].x - 12, 0);
   cam.x = -50; cam.z = 0; cam.h = 95; drawTerritory();
   setMode('rts', true);
 }
 function mkSoldier(team, sq, w, hp, x, z) {
-  const s = { id: G.sid++, team, sq, w, hp, maxhp: hp, x, z, yaw: team ? -Math.PI / 2 : Math.PI / 2, cd: rnd(0, 1), ammo: WEAP[w].mag, rel: 0, tgt: null, rt: rnd(0, 0.4), alive: true, deadT: 0, moving: false, isPlayer: false, inactive: false };
+  const s = { id: G.sid++, team, sq, w, hp, maxhp: hp, x, z, yaw: team ? -Math.PI / 2 : Math.PI / 2, cd: rnd(0, 1), ammo: WEAP[w].mag, rel: 0, tgt: null, rt: rnd(0, 0.4), alive: true, deadT: 0, moving: false, isPlayer: false, inactive: false, vehicle: w === 'jeepmg', lastCombat: -99, tyaw: team ? -Math.PI / 2 : Math.PI / 2 };
   makeMan(s); G.soldiers.push(s); return s;
 }
 function spawnSquad(team, type, x, z) {
   const T = TYPES[type];
-  const sq = { id: G.sid++, team, type, men: [], cx: x, cz: z, px: x, pz: z, face: team ? -Math.PI / 2 : Math.PI / 2, order: { k: 'idle' }, path: [], setupT: 0, supp: 0, player: false, mortarCd: 3, repath: 0, moving: false, alive: true, mtgt: null };
+  const sq = { id: G.sid++, team, type, men: [], cx: x, cz: z, px: x, pz: z, face: team ? -Math.PI / 2 : Math.PI / 2, order: { k: 'idle' }, queue: [], path: [], setupT: 0, supp: 0, player: false, mortarCd: 3, repath: 0, moving: false, alive: true, mtgt: null };
   for (let i = 0; i < T.men; i++) sq.men.push(mkSoldier(team, sq, i === 0 && T.heavy ? T.heavy : T.weapon, T.hp, x + rnd(-2, 2), z + rnd(-2, 2)));
   G.squads.push(sq); return sq;
 }
 const aliveMen = sq => sq.men.filter(m => m.alive);
 const inHQ = (x, z, t) => dd2(x, z, HQ[t].x, HQ[t].z) < HQ[t].r * HQ[t].r;
-function order(sq, k, x, z, tsq) {
+// Orders: a plain order replaces the current one and clears the queue; a queued (Shift) order is appended and runs
+// when everything before it is done. Stop and retreat always clear the queue.
+function order(sq, k, x, z, tsq, queued) {
   if (sq.player) return;
+  if (k === 'stop' || k === 'retreat') sq.queue = [];
+  else if (queued && (sq.order.k !== 'idle' || sq.queue.length)) { sq.queue.push({ k, x, z, sq: tsq }); return; }
+  else sq.queue = [];
+  startOrder(sq, k, x, z, tsq);
+}
+function nextOrder(sq) { sq.order = { k: 'idle' }; sq.path = []; const o = sq.queue.shift(); if (o) startOrder(sq, o.k, o.x, o.z, o.sq); }
+function startOrder(sq, k, x, z, tsq) {
   if (k === 'stop') { sq.order = { k: 'idle' }; sq.path = []; return; }
   if (k === 'retreat') { x = HQ[sq.team].x + (sq.team ? -6 : 6) + rnd(-4, 4); z = HQ[sq.team].z + rnd(-8, 8); }
   if (k === 'attack') { sq.order = { k, sq: tsq }; sq.path = []; sq.repath = 0; return; }
@@ -358,8 +469,10 @@ function order(sq, k, x, z, tsq) {
 }
 
 // ---------- combat ----------
-function damage(t, dmg, src) {
+function damage(t, dmg, src, explosive) {
   if (!t.alive) return;
+  if (t.vehicle && !explosive) dmg *= 0.35; // small arms barely scratch the jeep
+  t.lastCombat = G.t;
   if (t.sq && t.sq.order.k === 'retreat') dmg *= 0.5;
   t.hp -= dmg;
   if (t.isPlayer) P.flash = Math.min(1, P.flash + dmg / 60);
@@ -368,7 +481,9 @@ function damage(t, dmg, src) {
 }
 function kill(s) {
   s.alive = false; s.hp = 0; s.deadT = 0; s.tgt = null;
-  s.mesh.rotation.x = -Math.PI / 2; s.mesh.position.y = 0.2; s.ring.visible = false; s.mesh.visible = true;
+  if (s.vehicle) { s.mesh.rotation.z = 0.15; s.bodyM.color.setHex(0x2b2723); s.driver.visible = false; s.turret.visible = false; fireball(s.x, s.z, 1.6, true); snd('boom', s.x, s.z); }
+  else { s.mesh.rotation.x = -Math.PI / 2; s.mesh.position.y = 0.2; }
+  s.ring.visible = false; s.mesh.visible = true;
   if (s.isPlayer) playerDied();
   if (s.officer && !s.isPlayer) { P.officerDown = 6; }
   const sq = s.sq; if (!sq) return;
@@ -394,15 +509,21 @@ function findTarget(s, range) {
 function aiFire(s, t, w) {
   const d = Math.hypot(t.x - s.x, t.z - s.z);
   let p = w.acc * (1 - 0.45 * d / w.range);
-  if (cover(t.x, t.z)) p *= 0.6;
+  if (!t.vehicle && cover(t.x, t.z, t.team)) p *= 0.6;
+  if (t.vehicle) p *= 1.25;
+  if (s.vehicle && s.moving) p *= 0.75;
   if (t.moving) p *= 0.85;
   if (s.sq && s.sq.supp > MOVE_SUPP) p *= 0.5;
   if (t.isPlayer) p *= 0.7;
   const hit = Math.random() < p;
   const vis = s.team === 0 || G.vis[0].has(s);
   const ox = hit ? 0 : rnd(-1.2, 1.2), oz = hit ? 0 : rnd(-1.2, 1.2);
-  const mz = s.w === 'hmg' && s.sq && s.sq.setupT >= w.setup ? 0.9 : 1.3;
-  tracer(s.x + Math.sin(s.yaw) * 0.8, mz, s.z + Math.cos(s.yaw) * 0.8, t.x + ox, hit ? 1.1 : rnd(0.1, 1.8), t.z + oz, s.team, vis);
+  const fy = s.vehicle ? s.tyaw : s.yaw, reach = s.vehicle ? 1.0 : 0.85;
+  const mz = s.vehicle ? 2.0 : s.w === 'hmg' && s.sq && s.sq.setupT >= w.setup ? 1.15 : 1.27;
+  const ex = s.x + Math.sin(fy) * reach + (s.vehicle ? -Math.sin(s.yaw) * 0.9 : 0), ez = s.z + Math.cos(fy) * reach + (s.vehicle ? -Math.cos(s.yaw) * 0.9 : 0);
+  tracer(ex, mz, ez, t.x + ox, hit ? 1.1 : rnd(0.1, 1.8), t.z + oz, s.team, vis);
+  flash(ex, mz, ez, s.w === 'hmg' || s.vehicle ? 0.9 : 0.6, vis);
+  s.lastCombat = G.t;
   snd(t.isPlayer && d < 10 ? 'me' : 'shot', s.x, s.z);
   if (hit) damage(t, w.dmg * rnd(0.8, 1.2), s);
   if (t.sq) t.sq.supp = Math.min(2.5, t.sq.supp + (w.supp || 0.03));
@@ -419,12 +540,11 @@ function explode(x, z, team, src) {
   for (const s of G.soldiers) {
     if (!s.alive || s.inactive || s.team === team) continue;
     const d = Math.hypot(s.x - x, s.z - z); if (d > w.radius) continue;
-    let dmg = w.dmg * (1 - 0.8 * d / w.radius); if (cover(s.x, s.z)) dmg *= 0.75;
+    let dmg = w.dmg * (1 - 0.8 * d / w.radius); if (!s.vehicle && cover(s.x, s.z, s.team)) dmg *= 0.75;
     if (s.sq) s.sq.supp = Math.min(2.5, s.sq.supp + 1);
-    damage(s, dmg, src);
+    damage(s, dmg, src, true);
   }
-  const m = new THREE.Mesh(boomGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, depthWrite: false }));
-  m.position.set(x, 0.5, z); scene.add(m); booms.push({ m, life: 0.6 });
+  fireball(x, z, 1, true);
   snd('boom', x, z);
 }
 
@@ -440,7 +560,7 @@ function updateSquad(sq, dt) {
     let halt = false;
     if (o.k === 'attack') {
       const ts = o.sq;
-      if (!ts || !ts.alive) { sq.order = { k: 'idle' }; sq.path = []; }
+      if (!ts || !ts.alive) nextOrder(sq);
       else {
         const rng = (sq.type === 'mortar' ? 55 : WEAP[T.heavy || T.weapon].range) * 0.8;
         if (Math.hypot(ts.px - sq.cx, ts.pz - sq.cz) > rng || !los(sq.cx, sq.cz, ts.px, ts.pz) && sq.type !== 'mortar') {
@@ -454,7 +574,7 @@ function updateSquad(sq, dt) {
     if (!halt && sq.path.length) {
       const wp = sq.path[0], dx = wp.x - sq.cx, dz = wp.z - sq.cz, d = Math.hypot(dx, dz), step = spd * dt;
       if (d > 0.01) sq.face = turn(sq.face, Math.atan2(dx, dz), 6 * dt);
-      if (d <= step) { sq.cx = wp.x; sq.cz = wp.z; sq.path.shift(); if (!sq.path.length && o.k !== 'attack') sq.order = { k: 'idle' }; }
+      if (d <= step) { sq.cx = wp.x; sq.cz = wp.z; sq.path.shift(); if (!sq.path.length && o.k !== 'attack') nextOrder(sq); }
       else { sq.cx += dx / d * step; sq.cz += dz / d * step; }
       moving = true;
     }
@@ -474,6 +594,11 @@ function updateSquad(sq, dt) {
     else { lat = (i - (n - 1) / 2) * 2.3; back = (i % 2) * 1.6; if (m.w === 'mortar' || m.w === 'hmg') { lat = 0; back = -0.5; } }
     const sx = sq.cx + rx * lat - fx * back, sz = sq.cz + rz * lat - fz * back;
     const dx = sx - m.x, dz = sz - m.z, d = Math.hypot(dx, dz);
+    if (m.vehicle) { // a car turns towards its slot and drives forward, slowing in tight turns
+      if (d > 0.8) { const want = Math.atan2(dx, dz); m.yaw = turn(m.yaw, want, 2.4 * dt); const al = Math.max(0.15, Math.cos(wrapA(want - m.yaw))); const st = Math.min(d, spd * 1.3 * al * dt); m.x += Math.sin(m.yaw) * st; m.z += Math.cos(m.yaw) * st; m.moving = true; }
+      else m.moving = false;
+      pushOut(m, 1.3); continue;
+    }
     if (d > 0.3) { const st = Math.min(d, spd * 1.5 * dt); m.x += dx / d * st; m.z += dz / d * st; m.moving = true; m.yaw = turn(m.yaw, Math.atan2(dx, dz), 8 * dt); }
     else { m.moving = false; const want = m.tgt && m.tgt.alive ? Math.atan2(m.tgt.x - m.x, m.tgt.z - m.z) : sq.face; m.yaw = turn(m.yaw, want, 5 * dt); }
     pushOut(m, 0.35);
@@ -497,7 +622,7 @@ function updateSquad(sq, dt) {
   if (inHQ(sq.px, sq.pz, sq.team)) { sq.supp = 0; for (const m of men) m.hp = Math.min(m.maxhp, m.hp + 8 * dt); }
 }
 function updateSoldierAI(s, dt) {
-  if (!s.alive || s.isPlayer || s.inactive) return;
+  if (!s.alive || (s.isPlayer && !s.vehicle) || s.inactive) return; // a jeep's gunner keeps shooting while you drive
   const w = WEAP[s.w];
   s.cd -= dt;
   if (s.rel > 0) { s.rel -= dt; if (s.rel <= 0) s.ammo = w.mag; return; }
@@ -508,6 +633,7 @@ function updateSoldierAI(s, dt) {
   if (s.sq && s.sq.order.k === 'retreat') return;
   if (s.w === 'hmg' && (!s.sq || s.sq.setupT < w.setup)) return;
   if (!s.sq) s.yaw = turn(s.yaw, Math.atan2(t.x - s.x, t.z - s.z), 6 * dt);
+  if (s.vehicle) { const want = Math.atan2(t.x - s.x, t.z - s.z); s.tyaw = turn(s.tyaw, want, 4 * dt); if (Math.abs(wrapA(want - s.tyaw)) > 0.3) return; }
   if (s.cd > 0) return;
   aiFire(s, t, w);
 }
@@ -526,7 +652,7 @@ function updatePoints(dt) {
   let dirty = false;
   for (const p of G.points) {
     const c = [0, 0];
-    for (const sq of G.squads) if (sq.alive && sq.order.k !== 'retreat' && dd2(sq.px, sq.pz, p.x, p.z) < CAP_R * CAP_R) c[sq.team]++;
+    for (const sq of G.squads) if (sq.alive && !TYPES[sq.type].vehicle && sq.order.k !== 'retreat' && dd2(sq.px, sq.pz, p.x, p.z) < CAP_R * CAP_R) c[sq.team]++;
     p.contested = c[0] && c[1];
     if (!p.contested && (c[0] || c[1])) {
       const dir = c[0] ? 1 : -1, rate = 7 * Math.min(2, c[0] + c[1]);
@@ -590,8 +716,8 @@ function reinforce(sq) {
 function aiBrain() {
   const t = 1, tm = G.teams[t], mine = G.squads.filter(q => q.alive && q.team === t);
   if (tm.queue.length < 2) {
-    const c = { rifle: 0, hmg: 0, mortar: 0 }; for (const q of mine) c[q.type]++;
-    const want = c.rifle < 2 || c.rifle <= c.hmg + c.mortar ? 'rifle' : c.hmg <= c.mortar ? 'hmg' : 'mortar';
+    const c = { rifle: 0, hmg: 0, mortar: 0, jeep: 0 }; for (const q of mine) c[q.type]++; for (const q of tm.queue) c[q]++;
+    const want = c.jeep < 1 && mine.length >= 3 ? 'jeep' : c.rifle < 2 || c.rifle <= c.hmg + c.mortar ? 'rifle' : c.hmg <= c.mortar ? 'hmg' : 'mortar';
     queueBuild(t, want);
   }
   const claimed = {};
@@ -610,7 +736,7 @@ function aiBrain() {
         if (sq.type !== 'rifle' && p.own === 1) s -= 60; // support weapons sit on held ground
         if (s < bs) { bs = s; best = i; }
       });
-      const p = G.points[best], off = sq.type === 'rifle' ? 0 : 8;
+      const p = G.points[best], off = sq.type === 'rifle' || sq.type === 'jeep' ? 0 : 8;
       order(sq, 'amove', p.x + rnd(-4, 4) - off, p.z + rnd(-4, 4)); sq.order.target = best; claimed[best] = (claimed[best] || 0) + 1;
     }
   }
@@ -619,7 +745,7 @@ function aiBrain() {
 // ---------- the player on the ground ----------
 function refill() { for (const k in WEAP) P.ammo[k] = WEAP[k].mag; P.rel = 0; }
 function playerDied() {
-  P.dead = true; P.respawn = 6; P.set = 0; P.setting = false;
+  P.dead = true; P.respawn = 6; P.set = 0; P.setting = false; P.drive = false;
   if (P.ent !== P.officer) { const sq = P.ent.sq; P.ent.isPlayer = false; if (sq) { sq.player = false; sq.order = { k: 'idle' }; sq.path = []; } }
   P.ent = P.officer; P.officer.isPlayer = false; P.officer.inactive = true; P.officer.mesh.visible = false;
 }
@@ -629,8 +755,8 @@ function respawnOfficer() {
   o.isPlayer = mode === 'fps'; P.ent = o; P.dead = false; P.wpn = 'pistol'; refill(); P.yaw = Math.PI / 2; P.pitch = 0; P.flash = 0;
 }
 function nearSquadMan() {
-  let best = null, bd = 4.5 * 4.5;
-  for (const s of G.soldiers) if (s.alive && s.team === 0 && s.sq && s.sq.alive && !s.sq.player && s.sq.order.k !== 'retreat') { const d = dd2(s.x, s.z, P.ent.x, P.ent.z); if (d < bd) { bd = d; best = s; } }
+  let best = null, bd = 4.5;
+  for (const s of G.soldiers) if (s.alive && s.team === 0 && s.sq && s.sq.alive && !s.sq.player && s.sq.order.k !== 'retreat') { const d = Math.hypot(s.x - P.ent.x, s.z - P.ent.z) - (s.vehicle ? 1.8 : 0); if (d < bd) { bd = d; best = s; } }
   return best;
 }
 function joinSquad() {
@@ -640,13 +766,17 @@ function joinSquad() {
   const o = P.officer; o.inactive = true; o.isPlayer = false; o.mesh.visible = false; o.tgt = null;
   s.isPlayer = true; s.tgt = null; sq.player = true; sq.order = { k: 'idle' }; sq.path = []; G.sel = G.sel.filter(q => q !== sq);
   P.ent = s; P.wpn = s.w; refill(); P.set = 0; P.setting = false;
-  toast(`Joined ${TYPES[sq.type].name}`);
+  P.drive = !!s.vehicle;
+  if (P.drive) { P.vel = 0; P.look = 0; P.steer = 0; P.yaw = s.yaw; P.pitch = -0.08; sq.queue = []; toast('Driving the Jeep — your gunner fires on his own'); }
+  else toast(`Joined ${TYPES[sq.type].name}`);
 }
 function leaveSquad() {
   const s = P.ent, sq = s.sq, o = P.officer;
-  s.isPlayer = false; sq.player = false; sq.order = { k: 'idle' }; sq.path = []; sq.cx = s.x; sq.cz = s.z;
-  o.x = s.x - Math.sin(P.yaw) * 1.2; o.z = s.z - Math.cos(P.yaw) * 1.2; pushOut(o, 0.35); o.inactive = false; o.isPlayer = true; o.yaw = P.yaw;
-  P.ent = o; P.wpn = 'pistol'; refill(); P.set = 0; P.setting = false;
+  s.isPlayer = false; sq.player = false; sq.order = { k: 'idle' }; sq.queue = []; sq.path = []; sq.cx = s.x; sq.cz = s.z; s.moving = false;
+  if (s.vehicle) { o.x = s.x + Math.cos(s.yaw) * 1.6; o.z = s.z - Math.sin(s.yaw) * 1.6; P.yaw += P.look; P.look = 0; }  // step out on the driver's side
+  else { o.x = s.x - Math.sin(P.yaw) * 1.2; o.z = s.z - Math.cos(P.yaw) * 1.2; }
+  pushOut(o, 0.35); o.inactive = false; o.isPlayer = true; o.yaw = P.yaw;
+  P.ent = o; P.wpn = 'pistol'; refill(); P.set = 0; P.setting = false; P.drive = false;
   toast(`Left ${TYPES[sq.type].name} — back under command`);
 }
 const ray = { o: new THREE.Vector3(), d: new THREE.Vector3() };
@@ -659,10 +789,10 @@ function rayBox(o, d, b) {
   return t0;
 }
 function rayMan(o, d, s) {
-  const r = 0.38, fx = o.x - s.x, fz = o.z - s.z, a = d.x * d.x + d.z * d.z, b = 2 * (fx * d.x + fz * d.z), c = fx * fx + fz * fz - r * r, disc = b * b - 4 * a * c;
+  const r = s.vehicle ? 1.4 : 0.38, fx = o.x - s.x, fz = o.z - s.z, a = d.x * d.x + d.z * d.z, b = 2 * (fx * d.x + fz * d.z), c = fx * fx + fz * fz - r * r, disc = b * b - 4 * a * c;
   if (disc < 0 || a < 1e-9) return -1;
   const t = (-b - Math.sqrt(disc)) / (2 * a); if (t < 0) return -1;
-  const y = o.y + d.y * t; return y >= 0 && y <= 1.9 ? t : -1;
+  const y = o.y + d.y * t; return y >= 0 && y <= (s.vehicle ? 1.8 : 1.9) ? t : -1;
 }
 function mortarAim() {
   const w = WEAP.mortar, r = lerp(w.min, w.range, clamp((P.pitch + 0.5) / 1.1, 0, 1));
@@ -686,7 +816,9 @@ function playerFire() {
     if (ray.d.y < 0) best = Math.min(best, -ray.o.y / ray.d.y);
     for (const s of G.soldiers) { if (!s.alive || s.inactive || s.team === 0) continue; const t = rayMan(ray.o, ray.d, s); if (t > 0 && t < best) { best = t; hitS = s; } }
     const right = { x: -Math.cos(P.yaw), z: Math.sin(P.yaw) };
-    tracer(ray.o.x + right.x * 0.2 + ray.d.x * 0.8, ray.o.y - 0.15 + ray.d.y * 0.8, ray.o.z + right.z * 0.2 + ray.d.z * 0.8, ray.o.x + ray.d.x * best, ray.o.y + ray.d.y * best, ray.o.z + ray.d.z * best, 0, true);
+    const mx0 = ray.o.x + right.x * 0.2 + ray.d.x * 0.8, my0 = ray.o.y - 0.15 + ray.d.y * 0.8, mz0 = ray.o.z + right.z * 0.2 + ray.d.z * 0.8;
+    tracer(mx0, my0, mz0, ray.o.x + ray.d.x * best, ray.o.y + ray.d.y * best, ray.o.z + ray.d.z * best, 0, true);
+    flash(mx0, my0, mz0, 0.22, true);
     if (hitS) { damage(hitS, w.dmg * (best > w.range * 1.6 ? 0.6 : 1), e); if (hitS.sq) hitS.sq.supp = Math.min(2.5, hitS.sq.supp + w.supp * 2); }
     else for (const s of G.soldiers) if (s.alive && s.team === 1 && s.sq && dd2(s.x, s.z, ray.o.x + ray.d.x * best, ray.o.z + ray.d.z * best) < 9) s.sq.supp = Math.min(2.5, s.sq.supp + w.supp);
     snd('me', e.x, e.z);
@@ -695,8 +827,28 @@ function playerFire() {
 }
 function startReload() { if (P.rel > 0 || P.ammo[P.wpn] >= WEAP[P.wpn].mag) return; P.rel = WEAP[P.wpn].reload; P.ads = 0; }
 const keys = {};
+function updateDrive(dt) {
+  const e = P.ent, thr = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+  if (thr > 0) P.vel += (P.vel < 0 ? 16 : 8) * dt; else if (thr < 0) P.vel -= (P.vel > 0 ? 16 : 6) * dt;
+  else P.vel -= Math.sign(P.vel) * Math.min(Math.abs(P.vel), 3 * dt);
+  if (keys.Space) P.vel -= Math.sign(P.vel) * Math.min(Math.abs(P.vel), 22 * dt);
+  P.vel = clamp(P.vel, -5, 17);
+  if (inGrass(e.x, e.z) && P.vel > 10) P.vel -= 6 * dt; // tall grass slows you down a little
+  P.steer = lerp(P.steer, steer, Math.min(1, dt * 6));
+  P.yaw += P.steer * 1.5 * clamp(Math.abs(P.vel) / 5, 0, 1) * (P.vel < 0 ? -1 : 1) * dt;
+  e.x += Math.sin(P.yaw) * P.vel * dt; e.z += Math.cos(P.yaw) * P.vel * dt;
+  const bx = e.x, bz = e.z; pushOut(e, 1.3);
+  if (Math.abs(e.x - bx) + Math.abs(e.z - bz) > 1e-4) P.vel *= Math.pow(0.05, dt); // scraping a wall
+  e.yaw = P.yaw; e.moving = Math.abs(P.vel) > 0.5; P.trig = false;
+  P.flash = Math.max(0, P.flash - dt * 0.8); P.hitm = Math.max(0, P.hitm - dt);
+  fpsCam.fov = 85; fpsCam.updateProjectionMatrix();
+  const lx = Math.cos(P.yaw), lz = -Math.sin(P.yaw); // the jeep's left; the driver sits on the left
+  fpsCam.position.set(e.x + lx * 0.42 - Math.sin(P.yaw) * 0.2, 1.95 + Math.sin(G.t * 30) * 0.004 * Math.min(1, Math.abs(P.vel) / 8), e.z + lz * 0.42 - Math.cos(P.yaw) * 0.2);
+  fpsCam.rotation.set(P.pitch, P.yaw + P.look + Math.PI, 0);
+}
 function updateFPS(dt) {
   if (P.dead) { P.respawn -= dt; if (P.respawn <= 0) respawnOfficer(); return; }
+  if (P.drive) { updateDrive(dt); return; }
   const e = P.ent, w = WEAP[P.wpn];
   // set up / pack up crew weapons (right-click toggles)
   if (P.setting) { P.set = clamp(P.set + (P.setTo ? 1 : -1) * dt / 1.4, 0, 1); if (P.set === (P.setTo ? 1 : 0)) P.setting = false; }
@@ -721,8 +873,9 @@ function updateFPS(dt) {
   P.trig = false;
   P.kick = Math.max(0, P.kick - dt * 0.35); P.flash = Math.max(0, P.flash - dt * 0.8); P.hitm = Math.max(0, P.hitm - dt);
   // camera
-  fpsCam.fov = lerp(75, w === WEAP.rifle ? 40 : 55, P.ads); fpsCam.updateProjectionMatrix();
-  fpsCam.position.set(e.x, (planted && P.set > 0.5 ? 1.25 : 1.62) + (e.moving ? Math.sin(P.bob) * 0.04 : 0), e.z);
+  fpsCam.fov = lerp(85, w === WEAP.rifle ? 45 : 60, P.ads); fpsCam.updateProjectionMatrix();
+  // a set-up HMG sits on a tall tripod: eye height 1.45 m clears the 1.15 m low walls; the mortar crew kneels
+  fpsCam.position.set(e.x, (planted && P.set > 0.5 ? (P.wpn === 'hmg' ? 1.45 : 1.25) : 1.62) + (e.moving ? Math.sin(P.bob) * 0.04 : 0), e.z);
   fpsCam.rotation.set(P.pitch + P.kick, P.yaw + Math.PI, 0);
 }
 
@@ -743,8 +896,9 @@ let vmKick = 0;
 const aimRing = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffe28a, transparent: true, opacity: 0.8, depthWrite: false }));
 aimRing.visible = false; scene.add(aimRing);
 function updateVM(dt) {
-  for (const k in vmModels) vmModels[k].visible = mode === 'fps' && !P.dead && k === P.wpn;
+  for (const k in vmModels) vmModels[k].visible = mode === 'fps' && !P.dead && !P.drive && k === P.wpn;
   vmKick = Math.max(0, vmKick - dt * 8);
+  if (P.drive) { aimRing.visible = false; if (P.ent.swheel) P.ent.swheel.rotation.z = -P.steer * 1.6; return; }
   const ads = P.ads, rel = P.rel > 0 ? Math.sin(Math.PI * (1 - P.rel / WEAP[P.wpn].reload)) : 0;
   const bob = P.ent && P.ent.moving ? Math.sin(P.bob) * 0.012 : 0;
   if (P.wpn === 'hmg' || P.wpn === 'mortar') vm.position.set(0.12, -0.32 + P.set * 0.06, -0.15 + vmKick * 0.05);
@@ -779,7 +933,7 @@ function toCommand() {
   if (P.dead) return;
   if (!inHQ(P.ent.x, P.ent.z, 0)) { toast('Return to the HQ zone to take command'); return; }
   if (P.ent !== P.officer) leaveSquad();
-  P.officer.yaw = Math.PI / 2; P.officer.moving = false; P.officer.isPlayer = false; P.set = 0; P.setting = false;
+  P.officer.yaw = Math.PI / 2; P.officer.moving = false; P.officer.isPlayer = false; P.set = 0; P.setting = false; P.drive = false;
   setMode('rts');
 }
 
@@ -801,15 +955,15 @@ function manAt(px, py, team) {
   }
   return best;
 }
-function issue(k, px, py) {
+function issue(k, px, py, queued) {
   const sqs = G.sel.filter(q => q.alive && !q.player); if (!sqs.length) return;
   if (k === 'stop' || k === 'retreat') { for (const q of sqs) order(q, k); return; }
   const enemy = manAt(px, py, 1);
-  if (enemy && (k === 'amove' || k === 'rclick')) { for (const q of sqs) order(q, 'attack', 0, 0, enemy.sq); marker(enemy.x, enemy.z, 0xff5a4a); return; }
+  if (enemy && (k === 'amove' || k === 'rclick')) { for (const q of sqs) order(q, 'attack', 0, 0, enemy.sq, queued); marker(enemy.x, enemy.z, 0xff5a4a); return; }
   if (k === 'rclick') k = 'move';
   const g = groundAt(px, py); if (!g) return;
   const n = sqs.length;
-  sqs.forEach((q, i) => { const a = i / n * TAU, r = n > 1 ? 4 + n : 0; order(q, k, clamp(g.x + Math.cos(a) * r, -HX + 2, HX - 2), clamp(g.z + Math.sin(a) * r, -HZ + 2, HZ - 2)); });
+  sqs.forEach((q, i) => { const a = i / n * TAU, r = n > 1 ? 4 + n : 0; order(q, k, clamp(g.x + Math.cos(a) * r, -HX + 2, HX - 2), clamp(g.z + Math.sin(a) * r, -HZ + 2, HZ - 2), null, queued); });
   marker(g.x, g.z, k === 'amove' ? 0xff9a4a : 0x9cff8a);
 }
 gl.addEventListener('contextmenu', e => e.preventDefault());
@@ -827,15 +981,17 @@ gl.addEventListener('mousedown', e => {
     return;
   }
   if (e.button === 0) {
-    if (G.pending) { issue(G.pending, e.clientX, e.clientY); G.pending = null; setHint(); return; }
+    // with Shift held the command stays armed, so you can click a chain of waypoints (released on Shift-up)
+    if (G.pending) { issue(G.pending, e.clientX, e.clientY, e.shiftKey); if (e.shiftKey) G.pendingKeep = true; else { G.pending = null; setHint(); } return; }
     drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey };
-  } else if (e.button === 2) { G.pending = null; setHint(); issue('rclick', e.clientX, e.clientY); }
+  } else if (e.button === 2) { G.pending = null; setHint(); issue('rclick', e.clientX, e.clientY, e.shiftKey); }
   else if (e.button === 1) { drag = { pan: true, x: e.clientX, y: e.clientY }; e.preventDefault(); }
 });
 addEventListener('mousemove', e => {
   mouse.x = e.clientX; mouse.y = e.clientY; mouse.in = true;
   if (mode === 'fps' && looking() && !paused) {
     const sens = 0.0022 * (P.ads > 0.5 ? 0.55 : 1);
+    if (P.drive) { P.look = clamp(P.look - e.movementX * sens, -2.7, 2.7); P.pitch = clamp(P.pitch - e.movementY * sens, -0.9, 0.9); return; }
     P.yaw -= e.movementX * sens; P.pitch = clamp(P.pitch - e.movementY * sens, -1.35, 1.35); return;
   }
   if (!drag) return;
@@ -871,17 +1027,20 @@ addEventListener('keydown', e => {
     else if (e.code === 'KeyS' && G.sel.length && !e.repeat) cmd('stop');
     else if (e.code === 'KeyR') cmd('retreat');
     else if (e.code === 'KeyF') cmd('reinf');
-    else if (e.code === 'Digit1') build('rifle'); else if (e.code === 'Digit2') build('hmg'); else if (e.code === 'Digit3') build('mortar');
+    else if (e.code === 'Digit1') build('rifle'); else if (e.code === 'Digit2') build('hmg'); else if (e.code === 'Digit3') build('mortar'); else if (e.code === 'Digit4') build('jeep');
     else if (e.code === 'Escape') { G.pending = null; G.sel = []; setHint(); }
     else if (e.code === 'Space' && G.sel.length) { const q = G.sel[0]; cam.x = q.px; cam.z = q.pz + 0; }
   } else {
     if (e.code === 'KeyE' && !P.dead) { if (P.ent === P.officer) { if (nearSquadMan()) joinSquad(); } else leaveSquad(); }
-    else if (e.code === 'KeyR') startReload();
-    else if (e.code === 'KeyQ' && P.ent.sq && P.ent.sq.type === 'rifle' && P.rel <= 0) { P.wpn = P.wpn === 'rifle' ? 'smg' : 'rifle'; P.ent.w = P.wpn; setGun(P.ent); toast(WEAP[P.wpn].name); }
+    else if (e.code === 'KeyR' && !P.drive) startReload();
+    else if (e.code === 'KeyQ' && !P.drive && P.ent.sq && P.ent.sq.type === 'rifle' && P.rel <= 0) { P.wpn = P.wpn === 'rifle' ? 'smg' : 'rifle'; P.ent.w = P.wpn; setGun(P.ent); toast(WEAP[P.wpn].name); }
     else if (e.code === 'KeyM') P.mapOpen = true;
   }
 });
-addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyM') P.mapOpen = false; });
+addEventListener('keyup', e => {
+  keys[e.code] = false; if (e.code === 'KeyM') P.mapOpen = false;
+  if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && G.pendingKeep) { G.pendingKeep = false; G.pending = null; setHint(); }
+});
 document.addEventListener('pointerlockerror', () => { noLock = true; });
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement && mode === 'fps' && !switching && !G.over && started) showOverlay('pause');
@@ -897,11 +1056,11 @@ document.querySelectorAll('#cmds button').forEach(b => b.onclick = () => cmd(b.d
 document.querySelectorAll('#build button').forEach(b => b.onclick = () => build(b.dataset.b));
 $('field').onclick = toField;
 for (const t in TYPES) $('c_' + t).textContent = `${TYPES[t].cost} MP · ${TYPES[t].build}s`;
-function setHint() { const h = $('hint'); h.classList.toggle('hide', !G.pending); h.textContent = G.pending === 'amove' ? 'Attack-move: left-click a spot or an enemy (Esc cancels)' : 'Move: left-click a spot (Esc cancels)'; }
+function setHint() { const h = $('hint'); h.classList.toggle('hide', !G.pending); h.textContent = (G.pending === 'amove' ? 'Attack-move: left-click a spot or an enemy' : 'Move: left-click a spot') + ' · hold Shift to queue waypoints · Esc cancels'; }
 $('mini').addEventListener('mousedown', e => { const r = e.target.getBoundingClientRect(); cam.x = (e.clientX - r.left) / r.width * MW - HX; cam.z = (e.clientY - r.top) / r.height * MH - HZ; });
 $('mini').addEventListener('contextmenu', e => {
   e.preventDefault(); const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * MW - HX, z = (e.clientY - r.top) / r.height * MH - HZ;
-  for (const q of G.sel) order(q, 'move', x, z); if (G.sel.length) marker(x, z, 0x9cff8a);
+  for (const q of G.sel) order(q, 'move', x, z, null, e.shiftKey); if (G.sel.length) marker(x, z, 0x9cff8a);
 });
 
 // ---------- HUD ----------
@@ -942,7 +1101,9 @@ function squadStatus(q) {
   if (q.order.k === 'retreat') t.push('<span class="sup">Retreating</span>');
   else if (q.moving) t.push('Moving'); else if (q.order.k === 'attack') t.push('Attacking');
   if (q.supp > MOVE_SUPP) t.push('<span class="sup">Suppressed</span>');
-  const c = cover(q.px, q.pz); if (c) t.push(`<span class="cov">${c === 'grass' ? 'Tall grass' : 'Wall'} cover</span>`);
+  if (TYPES[q.type].vehicle) { const v = q.men[0]; if (v && v.alive && v.hp < v.maxhp && G.t - v.lastCombat > REPAIR_AFTER) t.push('<span class="cov">Repairing</span>'); }
+  else { const c = cover(q.px, q.pz, q.team); if (c) t.push(`<span class="cov">${COVER_NAME[c]} cover</span>`); }
+  if (q.queue.length) t.push(`+${q.queue.length} queued`);
   if (TYPES[q.type].heavy) t.push(q.setupT >= WEAP[TYPES[q.type].heavy].setup ? 'Set up' : q.moving ? '' : 'Setting up…');
   return t.filter(Boolean).join(' ');
 }
@@ -976,26 +1137,27 @@ function updateFPSUI() {
   $('dead').classList.toggle('hide', !P.dead);
   if (P.dead) { $('dead').innerHTML = `You were killed<br><small style="font-size:15px;color:#ddd">New officer arrives at HQ in ${Math.ceil(P.respawn)}…</small>`; }
   const nm = sq ? aliveMen(sq).length : 0;
-  $('role').textContent = sq ? `${TYPES[sq.type].name} · ${nm} ${nm === 1 ? 'man' : 'men'}` : 'Officer (no squad)';
+  $('role').textContent = P.drive ? 'Jeep · you drive, the gunner shoots' : sq ? `${TYPES[sq.type].name} · ${nm} ${nm === 1 ? 'man' : 'men'}` : 'Officer (no squad)';
   const f = Math.max(0, e.hp / e.maxhp); $('hp').style.width = f * 100 + '%'; $('hp').style.background = hpCol(f);
-  const tags = []; const c = cover(e.x, e.z); if (c) tags.push(c === 'grass' ? 'In tall grass — harder to hit' : 'Behind a wall — harder to hit');
+  const tags = []; const c = P.drive ? null : cover(e.x, e.z, 0); if (c) tags.push(c === 'grass' ? 'In tall grass — harder to hit' : c === 'wall' ? 'Behind a wall — harder to hit' : 'Beside the jeep — harder to hit');
+  if (P.drive && e.hp < e.maxhp && G.t - e.lastCombat > REPAIR_AFTER) tags.push('Repairing');
   if (sq && sq.supp > MOVE_SUPP) tags.push('SUPPRESSED'); if (inHQ(e.x, e.z, 0)) tags.push('In HQ zone');
   $('tags').textContent = tags.join(' · ');
-  $('wname').textContent = w.name;
-  $('ammo').textContent = P.rel > 0 ? 'Reloading…' : `${P.ammo[P.wpn]} / ${w.mag}`;
-  $('wsub').textContent = P.wpn === 'mortar' ? (P.set >= 1 ? `Range ${Math.round(mortarAim().r)} m — look up/down to adjust` : P.setting ? 'Setting up…' : 'Right-click to set up') :
+  $('wname').textContent = P.drive ? 'Jeep — driving' : w.name;
+  $('ammo').textContent = P.drive ? `${Math.round(Math.abs(P.vel) * 3.6)} km/h` : P.rel > 0 ? 'Reloading…' : `${P.ammo[P.wpn]} / ${w.mag}`;
+  $('wsub').textContent = P.drive ? 'W/S throttle · A/D steer · Space brake · mouse looks around · the gunner fires on his own' : P.wpn === 'mortar' ? (P.set >= 1 ? `Range ${Math.round(mortarAim().r)} m — look up/down to adjust` : P.setting ? 'Setting up…' : 'Right-click to set up') :
     P.wpn === 'hmg' ? (P.set >= 1 ? 'Set up — right-click to pack up' : P.setting ? (P.setTo ? 'Setting up…' : 'Packing up…') : 'Right-click to set up') :
     P.wpn === 'rifle' || P.wpn === 'smg' ? 'Q: switch rifle / SMG' : '';
   let pr = '';
   if (!P.dead) {
-    if (e === P.officer) { const n = nearSquadMan(); if (n) pr = `E — join ${TYPES[n.sq.type].name}`; }
-    else pr = 'E — leave squad';
+    if (e === P.officer) { const n = nearSquadMan(); if (n) pr = n.vehicle ? 'E — drive the Jeep' : `E — join ${TYPES[n.sq.type].name}`; }
+    else pr = P.drive ? 'E — get out' : 'E — leave squad';
     if (inHQ(e.x, e.z, 0)) pr = (pr ? pr + '   ·   ' : '') + 'Tab — take command';
   }
   $('prompt').classList.toggle('hide', !pr); $('prompt').textContent = pr;
   $('vign').style.opacity = P.flash * 0.8; $('supv').style.opacity = sq && sq.supp > MOVE_SUPP ? 0.6 : 0;
   $('hitm').style.opacity = P.hitm > 0 ? 1 : 0;
-  $('cross').style.opacity = P.wpn === 'mortar' || P.ads > 0.6 && P.wpn === 'rifle' ? 0.25 : 1;
+  $('cross').style.opacity = P.drive ? 0 : P.wpn === 'mortar' || P.ads > 0.6 && P.wpn === 'rifle' ? 0.25 : 1;
   $('mapov').classList.toggle('hide', !P.mapOpen); if (P.mapOpen) drawPaperMap();
 }
 
@@ -1007,11 +1169,11 @@ function showOverlay(kind) {
   if (kind === 'title') b.innerHTML = `<h1>SQUAD COMMAND</h1><p>Prototype of a co-op RTS / shooter. You are the commander <i>and</i> an officer on the ground — later these will be different players.</p>
     <p>Hold more of the three ★ victory points than the enemy to drain its tickets. Holding sectors raises your manpower income.</p>
     <div class="cols"><div><h3>COMMAND (top-down)</h3>
-    <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> build Riflemen / HMG / Mortar<br>Left-click / drag: select squads<br>Right-click: move (on an enemy: attack it)<br>
+    <kbd>1</kbd>–<kbd>4</kbd> build Riflemen / HMG / Mortar / Jeep<br>Left-click / drag: select squads<br>Right-click: move (on an enemy: attack it)<br><kbd>Shift</kbd> + any order: queue it as the next waypoint<br>
     <kbd>M</kbd> move · <kbd>A</kbd> attack-move · <kbd>S</kbd> stop · <kbd>R</kbd> retreat · <kbd>F</kbd> reinforce at HQ<br>WASD / edges / middle-drag pan · wheel zoom<br><kbd>Tab</kbd> go down to the field as your officer</div>
-    <div><h3>FIELD (first person)</h3>WASD move · Shift sprint · mouse look · click fire<br>Right-click: aim, or set up the HMG / mortar<br><kbd>E</kbd> near one of your squads: join it and take its weapon — <kbd>E</kbd> again to leave<br>
+    <div><h3>FIELD (first person)</h3>WASD move · Shift sprint · mouse look · click fire<br>Right-click: aim, or set up the HMG / mortar<br><kbd>E</kbd> near one of your squads: join it and take its weapon — <kbd>E</kbd> again to leave<br><kbd>E</kbd> at a Jeep: drive it (W/S, A/D, Space brakes) while its gunner shoots<br>
     <kbd>Q</kbd> rifle ↔ SMG (riflemen) · <kbd>R</kbd> reload · hold <kbd>M</kbd> paper map<br>No minimap, no radar. To command again, walk back into the HQ ring and press <kbd>Tab</kbd>.</div></div>
-    <p style="margin-top:10px">Tall grass and low walls give cover. Squads keep their last orders while you are in the field.</p>
+    <p style="margin-top:10px">Tall grass, low walls and a friendly Jeep give cover. The Jeep can't capture points but repairs itself after a while out of combat. Squads keep their last orders while you are in the field.</p>
     <button class="go">Start (Enter)</button>`;
   else if (kind === 'pause') b.innerHTML = `<h1>PAUSED</h1><p>Mouse released. Click to return to the field.</p><button class="go">Resume (Enter)</button>`;
   else b.innerHTML = `<h1>${G.over === 'win' ? 'VICTORY' : 'DEFEAT'}</h1><p>${G.over === 'win' ? 'The enemy has run out of tickets.' : 'Your side has run out of tickets.'} Time: ${Math.floor(G.t / 60)}:${String(Math.floor(G.t % 60)).padStart(2, '0')}</p><button class="go">Play again (Enter)</button>`;
@@ -1029,12 +1191,14 @@ function syncMeshes(dt) {
   for (const s of G.soldiers) {
     const m = s.mesh;
     if (!s.alive) { s.deadT += dt; if (s.deadT > 20) { unitsG.remove(m); unitsG.remove(s.ring); s.gone = true; } else m.visible = mode === 'fps' || s.team === 0 || G.vis[0].has(s); continue; }
-    m.position.set(s.x, 0, s.z); m.rotation.y = s.yaw; m.scale.setScalar(mode === 'rts' ? 1.5 : 1); // bigger figures from the command view
-    m.visible = !s.inactive && !(s.isPlayer && mode === 'fps') && (mode === 'fps' || s.team === 0 || G.vis[0].has(s));
+    m.position.set(s.x, 0, s.z); m.rotation.y = s.yaw; m.scale.setScalar(mode === 'rts' ? (s.vehicle ? 1.25 : 1.5) : 1); // bigger figures from the command view
+    m.visible = !s.inactive && !(s.isPlayer && mode === 'fps' && !s.vehicle) && (mode === 'fps' || s.team === 0 || G.vis[0].has(s));
+    if (s.vehicle) { s.turret.rotation.y = wrapA(s.tyaw - s.yaw); s.driver.visible = !(s.isPlayer && mode === 'fps'); }
+    if (s.legs) { if (s.moving) s.anim = (s.anim || 0) + dt * 9; const a = s.moving ? Math.sin(s.anim) * 0.55 : 0; s.legs[0].rotation.x = a; s.legs[1].rotation.x = -a; }
     s.ring.visible = mode === 'rts' && (!!s.sq && G.sel.includes(s.sq) || s.officer);
-    if (s.ring.visible) { s.ring.position.set(s.x, 0.08, s.z); s.ring.scale.setScalar(s.officer ? 1.6 : 1); }
+    if (s.ring.visible) { s.ring.position.set(s.x, 0.08, s.z); s.ring.scale.setScalar(s.officer ? 1.6 : s.vehicle ? 3.2 : 1); }
     if (s.tripod) { const up = s.isPlayer ? P.set >= 1 : s.sq && s.sq.setupT >= WEAP.hmg.setup; s.tripod.visible = up; s.gunG.children[0].visible = !up; }
-    if (s.tube) { const up = s.isPlayer ? P.set >= 1 : s.sq && s.sq.setupT >= WEAP.mortar.setup; s.tube.position.set(0, up ? 0.45 : 1.25, up ? 0.8 : -0.25); s.tube.rotation.x = up ? 0.5 : 0.2; }
+    if (s.tube) { const up = s.isPlayer ? P.set >= 1 : s.sq && s.sq.setupT >= WEAP.mortar.setup; s.tube.position.set(0, up ? 0.45 : 1.25, up ? 0.8 : -0.4); s.tube.rotation.x = up ? 0.5 : 0.2; }
   }
   G.soldiers = G.soldiers.filter(s => !s.gone);
   // tracers
@@ -1045,7 +1209,10 @@ function syncMeshes(dt) {
   }
   tracers = tracers.filter(t => t.life > 0);
   trGeo.setDrawRange(0, n * 2); trGeo.attributes.position.needsUpdate = true; trGeo.attributes.color.needsUpdate = true;
-  booms = booms.filter(b => { b.life -= dt; const k = 1 - b.life / 0.6; b.m.scale.setScalar(1 + k * 5); b.m.material.opacity = b.life / 0.6; if (b.life <= 0) scene.remove(b.m); return b.life > 0; });
+  booms = booms.filter(b => { b.life -= dt; const k = 1 - b.life / 0.6; b.m.scale.setScalar((1 + k * 5) * (b.k || 1)); b.m.material.opacity = b.life / 0.6; if (b.life <= 0) scene.remove(b.m); return b.life > 0; });
+  smokes = smokes.filter(sm => { sm.life -= dt; const u = 1 - sm.life / sm.max; sm.m.position.y += sm.vy * dt; sm.m.scale.setScalar(sm.k * (0.8 + u * 2.6)); sm.m.material.opacity = 0.55 * Math.max(0, sm.life / sm.max); if (sm.life <= 0) scene.remove(sm.m); return sm.life > 0; });
+  for (const f of flashes) if (f.visible) { f.userData.life -= dt; if (f.userData.life <= 0 || (mode === 'rts' && !f.userData.vis)) f.visible = false; }
+  drawWaypoints();
   markers = markers.filter(m => { m.life -= dt; m.m.material.opacity = m.life; m.m.visible = mode === 'rts'; if (m.life <= 0) scene.remove(m.m); return m.life > 0; });
   // capture flags + labels
   G.points.forEach((p, i) => {
@@ -1058,6 +1225,22 @@ function syncMeshes(dt) {
       v.lbl.innerHTML = `<span style="color:${col}">${p.vp ? '★ ' : ''}${p.name}${p.contested ? ' ⚔' : ''}</span><div class="pb"><i style="width:${pc}%;background:${bc}"></i></div>`;
     }
   });
+}
+function drawWaypoints() {
+  let n = 0, nd = 0;
+  const seg = (a, b, c) => { if (n >= WP_MAX) return; wpPos.set([a.x, 0.3, a.z, b.x, 0.3, b.z], n * 6); wpCol.set([...c, ...c], n * 6); n++; };
+  const dot = (p, c) => { if (nd >= WP_MAX) return; dotPos.set([p.x, 0.3, p.z], nd * 3); dotCol.set(c, nd * 3); nd++; };
+  if (mode === 'rts') for (const sq of G.sel) {
+    if (!sq.alive || sq.player) continue;
+    let cur = { x: sq.px, z: sq.pz };
+    const leg = (pts, k) => { const c = WP_COL[k] || WP_COL.move; for (const p of pts) { seg(cur, p, c); cur = p; } if (pts.length) dot(cur, c); };
+    const o = sq.order;
+    if (o.k === 'attack') { if (o.sq && o.sq.alive) leg([{ x: o.sq.px, z: o.sq.pz }], 'attack'); }
+    else if (o.k !== 'idle') leg(sq.path, o.k);
+    for (const q of sq.queue) leg([q.k === 'attack' ? (q.sq && q.sq.alive ? { x: q.sq.px, z: q.sq.pz } : cur) : { x: q.x, z: q.z }], q.k);
+  }
+  wpGeo.setDrawRange(0, n * 2); wpGeo.attributes.position.needsUpdate = wpGeo.attributes.color.needsUpdate = true;
+  dotGeo.setDrawRange(0, nd); dotGeo.attributes.position.needsUpdate = dotGeo.attributes.color.needsUpdate = true;
 }
 function updateShells(dt) {
   shells = shells.filter(s => {
@@ -1082,6 +1265,8 @@ function updateRTSCam(dt) {
 function step(dt) {
   G.t += dt;
   if (P.officerDown != null && !P.officer.alive && !P.dead) { P.officerDown -= dt; if (P.officerDown <= 0) { P.officerDown = null; respawnOfficer(); } }
+  VEH = G.soldiers.filter(s => s.vehicle && s.alive && !s.inactive);
+  for (const v of VEH) if (v.hp < v.maxhp && G.t - v.lastCombat > REPAIR_AFTER) v.hp = Math.min(v.maxhp, v.hp + REPAIR_RATE * dt); // jeeps patch themselves up out of combat
   G.visT -= dt; if (G.visT <= 0) { G.visT = 0.25; computeVis(); }
   for (const sq of G.squads) if (sq.alive) updateSquad(sq, dt);
   G.squads = G.squads.filter(q => q.alive);
@@ -1110,6 +1295,6 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 newGame(); showOverlay('title');
-window.__sc = { get G() { return G; }, P, step, order, queueBuild, joinSquad, leaveSquad, toField, toCommand, setMode, findPath, ovlAction, get mode() { return mode; }, spawnSquad, fpsCam, playerFire };
+window.__sc = { get G() { return G; }, P, step, order, queueBuild, joinSquad, leaveSquad, toField, toCommand, setMode, findPath, ovlAction, get mode() { return mode; }, spawnSquad, fpsCam, playerFire, issue, build, get VEH() { return VEH; } };
 requestAnimationFrame(frame);
 })();

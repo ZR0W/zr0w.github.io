@@ -43,9 +43,9 @@ button.on{background:#d9c98f;color:#1c1f1a}
 .card .st span{margin-right:5px}.st .sup{color:#ffb35a}.st .cov{color:#8fe37a}
 #cmds{padding:6px;display:grid;grid-template-columns:1fr 1fr;gap:5px;width:190px;align-content:start}
 #cmds .lbl,#build .lbl{grid-column:1/3;color:#9aa286;font-size:11px}
-#build{padding:6px;width:250px;display:flex;flex-direction:column;gap:5px}
-#build .row{display:flex;gap:5px}
-#build .row button{flex:1;text-align:left;line-height:1.2;padding:5px 7px}
+#build{padding:6px;width:270px;display:flex;flex-direction:column;gap:5px}
+#build .row{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#build .row button{text-align:left;line-height:1.2;padding:4px 7px}
 #build .row button small{display:block;color:#b9c09f;font-size:11px}
 #queue{display:flex;gap:4px;flex-wrap:wrap;min-height:26px}
 .q{position:relative;width:44px;height:24px;border-radius:4px;background:#2c3127;border:1px solid #556048;font-size:11px;display:grid;place-items:center;cursor:pointer;overflow:hidden}
@@ -119,6 +119,7 @@ button.on{background:#d9c98f;color:#1c1f1a}
         <button data-b="rifle">Riflemen <small id="c_rifle"></small></button>
         <button data-b="hmg">HMG Team <small id="c_hmg"></small></button>
         <button data-b="mortar">Mortar <small id="c_mortar"></small></button>
+        <button data-b="jeep">Jeep <small id="c_jeep"></small></button>
       </div>
       <div id="queue"></div>
     </div>
@@ -126,7 +127,7 @@ button.on{background:#d9c98f;color:#1c1f1a}
 </div>
 
 <div id="fps" class="hide">
-  <div id="keys" class="panel">WASD move · Shift sprint · Click fire · Right-click aim / set up<br>E join / leave squad · R reload · Q rifle↔SMG · M map · Tab command (at HQ) · Esc pause</div>
+  <div id="keys" class="panel">WASD move · Shift sprint · Click fire · Right-click aim / set up<br>E join / leave squad or drive a Jeep · R reload · Q rifle↔SMG · M map · Tab command (at HQ) · Esc pause</div>
   <div id="cross"></div><div id="hitm">✕</div>
   <div id="vign"></div><div id="supv"></div>
   <div id="hpbox" class="panel"><div id="role"></div><div class="bar"><i id="hp"></i></div><div id="tags"></div></div>
