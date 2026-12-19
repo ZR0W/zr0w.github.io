@@ -23,6 +23,7 @@ docs/
 .claude/skills/tilebound/     # agent guide + smoke test for the Tilebound game and its wiki
 .claude/skills/signal-search/ # agent guide + smoke test for the Signal Search game
 .claude/skills/mech-crew/     # agent guide + smoke test for the Mech Crew game
+.claude/skills/squad-command/ # agent guide, design/handoff notes + smoke test for the Squad Command game
 ```
 
 The current tools are listed in `docs/index.html`; check `docs/tools/` rather than relying on a list here.
@@ -33,6 +34,8 @@ The current tools are listed in `docs/index.html`; check `docs/tools/` rather th
 
 **Mech Crew** (the three-player co-op giant robot in 3D, `docs/tools/mech-crew.html`) has its own guide too: for any request about it — physics, tipping, the tuning sliders, the maps or the walker — read `.claude/skills/mech-crew/SKILL.md` first.
 
+**Squad Command** (the co-op RTS / first-person shooter prototype in 3D, `docs/tools/squad-command.html`) has its own guide: for any request about it — command or field mode, squads, orders, the jeep, economy, cover, the enemy AI, graphics or the multiplayer plans — read `.claude/skills/squad-command/SKILL.md` first, and `DESIGN.md` beside it before adding features.
+
 ## Branches and deployment
 
 - **Default branch: `deploy-main`.** GitHub Pages builds and publishes from it via the built-in "pages build and deployment" (there is no workflow file in the repo). Pushing or merging to `deploy-main` updates the live site.
@@ -42,7 +45,7 @@ The current tools are listed in `docs/index.html`; check `docs/tools/` rather th
 ## Conventions
 
 - **Each tool is self-contained**: one `docs/tools/<name>.html` + its matching `docs/js/<name>.js`. No shared component system. One exception: Tilebound splits its script into `tilebound-data.js` (shared with its wiki page so their numbers can't drift), `tilebound-sfx.js` (synthesized sound effects) and `tilebound.js`.
-- **Styling:** global base is [Simple.css](https://simplecss.org/) CDN; page-specific styles go in a `<style>` block in the HTML file. Full-page games with their own theme (Niu Lai World, Tilebound, Signal Search, Mech Crew) omit Simple.css and say so in a comment in the page head.
+- **Styling:** global base is [Simple.css](https://simplecss.org/) CDN; page-specific styles go in a `<style>` block in the HTML file. Full-page games with their own theme (Niu Lai World, Tilebound, Signal Search, Mech Crew, Squad Command) omit Simple.css and say so in a comment in the page head.
 - **No build toolchain:** edit files directly. Keep pages dependency-free or CDN-only; no npm installs.
 - **Adding a new tool:** create `docs/tools/<name>.html` and `docs/js/<name>.js`, and add a list item to the Webtools section of `docs/index.html`. The `.cursor/skills/add-webtool` skill describes the same workflow in detail.
 - **Blog posts** live in `docs/blog/` as one `<slug>.html` per post (kebab-case filename).
