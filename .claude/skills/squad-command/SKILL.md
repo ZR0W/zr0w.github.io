@@ -133,10 +133,10 @@ THREE_JS=/tmp/three/node_modules/three/build/three.min.js node .claude/skills/sq
 ```
 
 Headless Chromium (Playwright, preinstalled in Claude cloud sessions) with SwiftShader WebGL; it steps the
-simulation by hand through `window.__sc`, so it takes ~1–2 minutes regardless of frame rate. 20 checks: path
+simulation by hand through `window.__sc`, so it takes ~1–2 minutes regardless of frame rate. 22 checks: path
 finding, shift-queue, capture + income, jeep can't capture, building + caps, combat, cover kinds, jeep armour and
-repair, join/leave + weapon hand-over, HMG eye height, driving, HQ-only command switch, a full match ending, no page
-errors. **Keep `window.__sc` in sync** when renaming the functions it exposes. In headless runs pointer lock may
+repair, join/leave + weapon hand-over, HMG eye height, driving, HQ-only command switch, VP ticket drain + victory, a
+20-minute AI match running cleanly, no page errors. Fights use `Math.random`; if a check flips, rerun before debugging. **Keep `window.__sc` in sync** when renaming the functions it exposes. In headless runs pointer lock may
 engage and inject a mouse spike: set `P.pitch` explicitly before taking field screenshots.
 
 ## Publishing as a claude.ai artifact

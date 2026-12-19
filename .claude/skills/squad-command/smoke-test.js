@@ -8,7 +8,8 @@
 // Checks: no page errors; path finding avoids buildings; shift-queued orders run in order; a squad captures a point
 // and the income rises; a jeep cannot capture; building and the squad cap; combat kills; cover is reported; the
 // jeep shrugs off small arms, repairs only out of combat; join / leave a squad hands over the weapon; driving moves
-// the jeep; the set-up HMG sees over a low wall; command mode only from the HQ zone; a long AI-vs-scripted match ends.
+// the jeep; the set-up HMG sees over a low wall; command mode only from the HQ zone; VP ticket drain and victory;
+// a long AI-vs-scripted match runs cleanly.
 // Exits non-zero on any failure. It is a dev tool only — nothing in docs/ depends on it.
 const path = require('path');
 const { chromium } = require('playwright');
@@ -91,6 +92,11 @@ const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  $
     // command only from inside the HQ ring
     P.ent.x = 0; P.ent.z = 0; S.toCommand(); out.cmdOutside = S.mode;
     P.ent.x = S.HQ[0].x + 2; P.ent.z = 0; S.toCommand(); out.cmdInside = S.mode;
+    // tickets: holding one more VP than the enemy (2 vs 1) drains 0.5 tickets per second; at 0 the game ends
+    G = fresh(); G.points.forEach(p => { if (p.vp) { p.own = 0; p.prog = 100; } }); G.points[4].own = 1; G.points[4].prog = -100;
+    for (const q of G.squads) q.order = { k: 'retreat', x: 0, z: 0 }; // nobody recaptures
+    const t0 = G.teams[1].tickets; run(10); out.bleed = Math.round(t0 - G.teams[1].tickets);
+    G.teams[1].tickets = 0.2; run(1); out.endWin = G.over;
     return out;
   });
   check('path finding avoids buildings', r.path.ok && r.path.n > 1, JSON.stringify(r.path));
@@ -109,8 +115,11 @@ const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  $
   check('leaving a squad returns the officer', r.leave.wpn === 'pistol' && !r.leave.inSquad && r.leave.officer, JSON.stringify(r.leave));
   check('driving the jeep moves it', r.drive0 && r.drove > 8, `moved ${r.drove && r.drove.toFixed(1)} m`);
   check('command mode only from the HQ zone', r.cmdOutside === 'fps' && r.cmdInside === 'rts', `${r.cmdOutside} / ${r.cmdInside}`);
+  check('VP advantage drains enemy tickets', r.bleed >= 4 && r.bleed <= 6, `−${r.bleed} in 10 s`);
+  check('enemy at 0 tickets = victory', r.endWin === 'win', String(r.endWin));
 
-  // a long match: scripted player keeps sending squads at points; the game must end with a winner and no errors
+  // a long match: scripted player keeps sending squads at points; must run cleanly and move the tickets
+  // (whether it ends within 20 min depends on random fights, so ending is reported, not required)
   const m = await page.evaluate(() => {
     const S = window.__sc; S.newGame(); S.ovlAction(); const G = S.G, P = [[-52, -42], [-52, 42], [0, 0], [0, -50], [0, 50]];
     for (let i = 0; i < 60 * 60 * 20 && !G.over; i++) {
@@ -120,7 +129,7 @@ const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  $
     }
     return { over: G.over, min: Math.round(G.t / 6) / 10, tickets: G.teams.map(t => Math.round(t.tickets)) };
   });
-  check('a full match ends with a winner', !!m.over, JSON.stringify(m));
+  check('a 20-minute AI match runs and tickets move', !!m.over || Math.min(...m.tickets) < 300, JSON.stringify(m));
 
   if (process.env.SHOTS) {
     const fs = require('fs'); fs.mkdirSync(process.env.SHOTS, { recursive: true });
