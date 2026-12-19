@@ -1473,6 +1473,9 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 newGame(); showOverlay('title');
-window.__sc = { get G() { return G; }, P, step, order, queueBuild, joinSquad, leaveSquad, toField, toCommand, setMode, findPath, ovlAction, get mode() { return mode; }, spawnSquad, fpsCam, playerFire, issue, build, get VEH() { return VEH; } };
+// test / console hook (used by .claude/skills/squad-command/smoke-test.js; nothing in the game reads it)
+window.__sc = { get G() { return G; }, P, step, order, queueBuild, joinSquad, leaveSquad, toField, toCommand, setMode, findPath, ovlAction,
+  get mode() { return mode; }, spawnSquad, fpsCam, playerFire, issue, build, get VEH() { return VEH; }, newGame, reinforce, damage, kill,
+  keys, cover, clearPath, los, inHQ, aliveMen, income, TYPES, WEAP, OBS, POINTS, HQ, CONST: { SIGHT, CAP_R, POP, MOVE_SUPP, JEEP_COVER, REPAIR_AFTER, REPAIR_RATE, AI_BONUS } };
 requestAnimationFrame(frame);
 })();
