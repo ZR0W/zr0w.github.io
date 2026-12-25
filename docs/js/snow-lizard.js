@@ -3,7 +3,7 @@
  * Drag through the snow to roll a ball, drop balls on each other to stack them;
  * three balls make a snowman.
  *
- * Everything that can move is a "pile": { x, y, vy, balls: [{ r, rot }], hop }.
+ * Everything that can move is a "pile": { x, y, vy, balls: [{ r, rot }], hop, mound }.
  * y is the bottom of the pile (canvas px, down is positive). A single snowball is
  * a pile of one, and a finished snowman is a pile of BALLS_PER_SNOWMAN.
  */
@@ -11,7 +11,6 @@
     const canvas = document.getElementById('snow');
     const ctx = canvas.getContext('2d');
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const darkMode = matchMedia('(prefers-color-scheme: dark)');
 
     const BALLS_PER_SNOWMAN = 3;
     const COL = 4;               // width of one snow column, px
@@ -22,8 +21,17 @@
     const GROWTH = 0.6;          // how much rolled-up snow adds to r squared
     const GRAVITY = 1500;
     const OVERLAP = 0.82;        // stacked balls sink into each other a little
-    const EDGE = 8;              // keeps snow off the frame's rounded corners
-    const INK = '#1b1726';
+    const EDGE = 4;              // canvas px either side of the snow; it overhangs the frame by 2
+    const DRAPE = 16;            // canvas px below the frame's top edge, for snow hanging over it
+    const ADDED_R = [24, 21, 22.5]; // ball sizes used by the "Add a snowball" button
+
+    // Cut-paper palette: flat shapes, no outlines.
+    const SNOW = '#e9e9e9';
+    const COAL = '#3c3c3c';
+    const TWIG = '#4c4f50';
+    const CARROT = '#cf7354';
+    const SCARF = '#d8785b';
+    const SCARF_TAIL = '#c66447';
 
     let W = 0, H = 0, groundY = 0;
     let snow = [];
@@ -44,7 +52,7 @@
         const oldW = W;
         W = rect.width;
         H = rect.height;
-        groundY = H - 2;
+        groundY = H - DRAPE;
         canvas.width = Math.round(W * dpr);
         canvas.height = Math.round(H * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -56,13 +64,13 @@
             ? old[Math.floor(i / n * old.length)]
             : START_SNOW + 2 * Math.sin(i * 0.13) + 1.5 * Math.sin(i * 0.31));
         for (const p of piles) p.x = clamp(p.x * W / oldW, baseR(p), W - baseR(p));
-        flakes = Array.from({ length: Math.round(W / 12) }, () => newFlake(Math.random() * H));
+        flakes = Array.from({ length: Math.round(W / 20) }, () => newFlake(Math.random() * H));
     }
 
     function newFlake(y) {
         return {
             x: Math.random() * W, y,
-            r: 1 + Math.random() * 2,
+            r: 0.6 + Math.random() * 0.8,
             speed: 22 + Math.random() * 30,
             phase: Math.random() * 7,
         };
@@ -70,11 +78,11 @@
 
     // ---------- snow ----------
 
-    // Snow thins out towards both ends so it looks heaped on the frame.
+    // The ends round off steeply, like a thick slab of snow.
     function snowDepth(i) {
         const x = i * COL;
         const fromEdge = Math.min(x, W - x) - EDGE;
-        return fromEdge <= 0 ? 0 : snow[i] * Math.min(1, Math.sqrt(fromEdge / 24));
+        return fromEdge <= 0 ? 0 : snow[i] * Math.sqrt(1 - (1 - Math.min(1, fromEdge / 16)) ** 2);
     }
 
     function surfaceY(x) {
@@ -132,7 +140,7 @@
     }
 
     function addPile(x, y, r) {
-        const pile = { x, y, vy: 0, balls: [{ r, rot: Math.random() * 6 }], hop: 0, resting: false };
+        const pile = { x, y, vy: 0, balls: [{ r, rot: Math.random() * 6 }], hop: 0, mound: 0, resting: false };
         // Keep the frame from overcrowding: the oldest snowman makes room.
         if (piles.length >= Math.max(3, Math.floor(W / 85))) {
             const i = piles.findIndex(isSnowman);
@@ -144,6 +152,7 @@
 
     function updatePile(pile, dt) {
         pile.hop = Math.max(0, pile.hop - dt * 1.8);
+        pile.mound = clamp(pile.mound + (pile.resting ? dt * 2.5 : -dt * 6), 0, 1);
         if (held && held.pile === pile) return;
 
         if (!pile.resting) {
@@ -212,7 +221,7 @@
             if (!isSnowman(pile) && hit.ball > 0) {
                 const y = centres(pile)[hit.ball] + pile.balls[hit.ball].r;
                 const lifted = pile.balls.splice(hit.ball);
-                pile = { x: pile.x, y, vy: 0, balls: lifted, hop: 0, resting: false };
+                pile = { x: pile.x, y, vy: 0, balls: lifted, hop: 0, mound: 0, resting: false };
                 piles.push(pile);
             }
         } else if (hitSnow(pt)) {
@@ -277,12 +286,12 @@
     document.getElementById('snow-add').addEventListener('click', () => {
         const base = piles.find((p) => p.resting && !isSnowman(p));
         if (base) {
-            const r = Math.max(MIN_R, base.balls[base.balls.length - 1].r * 0.76);
+            const r = ADDED_R[base.balls.length];
             addPile(base.x, r * 2, r);
             return;
         }
         // Start a new one in the emptiest of a few random spots.
-        const r = 24;
+        const r = ADDED_R[0];
         const room = (x) => Math.min(...piles.map((p) => Math.abs(p.x - x)), W);
         const spots = Array.from({ length: 12 }, () => r + EDGE + Math.random() * (W - 2 * (r + EDGE)));
         addPile(spots.reduce((a, b) => (room(b) > room(a) ? b : a)), r * 2, r);
@@ -296,110 +305,165 @@
 
     // ---------- drawing ----------
 
-    function stroke(width, colour, path) {
-        ctx.lineWidth = width;
-        ctx.strokeStyle = colour;
+    // Seamless paper grain: soft grey blotches plus a few fibres on the snow colour.
+    const paper = (() => {
+        const size = 256;
+        const tile = document.createElement('canvas');
+        tile.width = tile.height = size;
+        const t = tile.getContext('2d');
+        t.fillStyle = SNOW;
+        t.fillRect(0, 0, size, size);
+        const blot = (x, y, r, colour) => {
+            for (const ox of [-size, 0, size]) {
+                for (const oy of [-size, 0, size]) {
+                    const g = t.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+                    g.addColorStop(0, `rgba(${colour})`);
+                    g.addColorStop(1, `rgba(${colour.replace(/[^,]+$/, '0')})`);
+                    t.fillStyle = g;
+                    t.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+                }
+            }
+        };
+        const rnd = () => Math.random() * size;
+        for (let i = 0; i < 40; i++) {
+            blot(rnd(), rnd(), 12 + Math.random() * 28, i % 2 ? '255,255,255,0.22' : '150,150,150,0.09');
+        }
+        for (let i = 0; i < 500; i++) {
+            t.fillStyle = i % 2 ? 'rgba(255,255,255,0.2)' : 'rgba(120,120,120,0.06)';
+            t.fillRect(rnd(), rnd(), 1 + Math.random() * 2, 1);
+        }
+        return ctx.createPattern(tile, 'repeat');
+    })();
+
+    function polygon(points, colour) {
         ctx.beginPath();
-        path();
-        ctx.stroke();
+        points.forEach(([x, y]) => ctx.lineTo(x, y));
+        ctx.closePath();
+        ctx.fillStyle = colour;
+        ctx.fill();
+    }
+
+    // Snow drifts up around the foot of a resting pile, further on one side.
+    function moundAt(x) {
+        let m = 0;
+        for (const p of piles) {
+            if (!p.mound) continue;
+            const r = baseR(p);
+            const side = p.x < W / 2 ? 1 : -1;
+            const d = (x - p.x - side * r * 0.5) / (r * 1.25);
+            m = Math.max(m, p.mound * r * (isSnowman(p) ? 0.65 : 0.2) * Math.exp(-d * d));
+        }
+        return m;
     }
 
     function drawSnow() {
+        const right = W - EDGE;
         ctx.beginPath();
-        ctx.moveTo(EDGE, groundY + 2);
-        for (let i = 0; i < snow.length; i++) {
-            const x = i * COL;
-            if (x >= EDGE && x <= W - EDGE) ctx.lineTo(x, groundY - snowDepth(i));
+        ctx.moveTo(EDGE, groundY + 8);
+        for (let x = EDGE + 0.5; x < right; x += Math.min(x - EDGE, right - x) < 17 ? 0.5 : COL) {
+            const t = Math.min(1, Math.min(x - EDGE, right - x) / 16);
+            const round = Math.sqrt(1 - (1 - t) ** 2);
+            const i = Math.floor(x / COL);
+            const next = Math.min(i + 1, snow.length - 1);
+            const depth = snow[i] + (snow[next] - snow[i]) * (x / COL - i);
+            // Start the curve from the lower edge so the ends are one smooth bulge.
+            ctx.lineTo(x, groundY + 8 - (depth + 8 + moundAt(x)) * round);
         }
-        ctx.lineTo(W - EDGE, groundY + 2);
-        ctx.fillStyle = '#fff';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-    }
-
-    function drawBall(x, y, ball) {
-        ctx.beginPath();
-        ctx.arc(x, y, ball.r, 0, Math.PI * 2);
-        ctx.fillStyle = '#fff';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-    }
-
-    // Little scratches that turn with the ball, so rolling reads as rolling.
-    function drawScratches(x, y, ball) {
-        for (let i = 0; i < 3; i++) {
-            const a = ball.rot + i * 2.1;
-            stroke(1.5, '#b4a7d6', () => ctx.arc(x, y, ball.r * 0.6, a, a + 0.8));
+        ctx.lineTo(right, groundY + 8);
+        // Uneven lower edge hanging over the frame.
+        for (let x = right; x >= EDGE; x -= 6) {
+            const wave = 6 + 2.6 * Math.sin(x * 0.021 + 1) + 1.6 * Math.sin(x * 0.047);
+            const end = Math.max(0, 1 - Math.min(x - EDGE, right - x) / 50);
+            ctx.lineTo(x, groundY + wave + (9 - wave) * end);
         }
-    }
-
-    function drawSnowman(pile, c) {
-        const [, body, head] = pile.balls;
-        const x = pile.x;
-        const [, by, hy] = c;
-        const r = head.r;
-        const wave = Math.sin(pile.hop * 18) * pile.hop * 10;
-
-        for (const side of [-1, 1]) {
-            const sx = x + side * body.r * 0.85;
-            const ex = sx + side * (body.r * 0.6 + 8);
-            const ey = by - body.r * 0.7 - (side > 0 ? wave : -wave);
-            stroke(2.5, '#7a5230', () => {
-                ctx.moveTo(sx, by - 2);
-                ctx.lineTo(ex, ey);
-                ctx.moveTo(ex - side * 5, ey + 4);
-                ctx.lineTo(ex - side * 3, ey - 4);
-            });
-        }
-
-        ctx.fillStyle = INK;
-        for (const k of [-0.1, 0.4]) {
-            ctx.beginPath();
-            ctx.arc(x, by + body.r * k, Math.max(1.5, body.r * 0.09), 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // Scarf
-        const sy = hy + r * 0.82;
-        const sw = Math.max(4, r * 0.32);
-        stroke(sw, '#7e57c2', () => {
-            ctx.moveTo(x - r * 0.75, sy);
-            ctx.quadraticCurveTo(x, sy + r * 0.35, x + r * 0.75, sy);
-            ctx.moveTo(x + r * 0.4, sy + 2);
-            ctx.lineTo(x + r * 0.55, sy + r * 0.9);
-        });
-
-        // Same happy arched eyes as the lizard
-        for (const side of [-1, 1]) {
-            stroke(Math.max(2, r * 0.16), INK, () =>
-                ctx.arc(x + side * r * 0.36, hy - r * 0.08, r * 0.16, Math.PI, 0));
-        }
-        stroke(1.5, INK, () => ctx.arc(x, hy + r * 0.12, r * 0.42, 0.35, Math.PI - 0.35));
-        ctx.beginPath();
-        ctx.moveTo(x, hy);
-        ctx.lineTo(x + r * 0.75, hy + r * 0.14);
-        ctx.lineTo(x, hy + r * 0.24);
         ctx.closePath();
-        ctx.fillStyle = '#f28c28';
+        ctx.fillStyle = paper;
         ctx.fill();
+    }
 
-        // Hat; a light edge keeps it visible on the dark theme
-        const top = hy - r * 0.72 - pile.hop * 5;
-        ctx.fillStyle = INK;
-        ctx.strokeStyle = darkMode.matches ? '#b4a7d6' : INK;
-        ctx.lineWidth = 1;
-        for (const [w, h, up] of [[r * 1.1, r * 0.85, r * 0.85], [r * 1.9, r * 0.2, 0]]) {
-            ctx.beginPath();
-            ctx.rect(x - w / 2, top - up, w, h);
+    // A slightly lumpy disc whose lumps and grain turn with the ball.
+    function drawBall(x, y, ball, shaded) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ball.rot);
+        ctx.beginPath();
+        for (let i = 0; i < 48; i++) {
+            const a = i / 48 * Math.PI * 2;
+            const r = ball.r * (1 + 0.03 * Math.sin(a * 2) + 0.018 * Math.sin(a * 3 + 1));
+            ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fillStyle = paper;
+        ctx.fill();
+        if (shaded) {
+            // Faint thumbprint of shade, so rolling is visible.
+            const g = ctx.createRadialGradient(ball.r * 0.4, 0, 0, ball.r * 0.4, 0, ball.r * 0.5);
+            g.addColorStop(0, 'rgba(110,110,110,0.09)');
+            g.addColorStop(1, 'rgba(110,110,110,0)');
+            ctx.fillStyle = g;
             ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    // Soft shade on a ball, just under the one resting on it.
+    function drawContactShade(x, y, r) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(1, 0.3);
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.7);
+        g.addColorStop(0, 'rgba(90,90,90,0.28)');
+        g.addColorStop(1, 'rgba(90,90,90,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(-r, -r, r * 2, r * 2);
+        ctx.restore();
+    }
+
+    function drawArms(x, y, r, wave) {
+        ctx.lineWidth = Math.max(1, r * 0.05);
+        ctx.strokeStyle = TWIG;
+        for (const side of [-1, 1]) {
+            const at = (dx, dy) => [x + side * r * dx, y + r * dy];
+            const up = wave * side;
+            ctx.beginPath();
+            ctx.moveTo(...at(0.85, -0.3));
+            ctx.lineTo(...at(1.22, -0.5 + up));
+            ctx.lineTo(...at(1.38, -0.58 + up));
+            ctx.moveTo(...at(1.22, -0.5 + up));
+            ctx.lineTo(...at(1.2, -0.7 + up));
             ctx.stroke();
         }
-        ctx.fillStyle = '#b4a7d6';
-        ctx.fillRect(x - r * 0.55, top - r * 0.25, r * 1.1, r * 0.2);
+    }
+
+    function drawFaceAndScarf(x, y, r) {
+        const at = (dx, dy) => [x + r * dx, y + r * dy];
+
+        ctx.fillStyle = COAL;
+        for (const dx of [-0.14, 0.51]) {
+            ctx.beginPath();
+            ctx.arc(...at(dx, -0.11), r * 0.085, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(...at(0.17, 0.1));
+        ctx.quadraticCurveTo(...at(0.45, 0.11), ...at(0.7, 0.18));
+        ctx.quadraticCurveTo(...at(0.76, 0.22), ...at(0.7, 0.24));
+        ctx.quadraticCurveTo(...at(0.45, 0.3), ...at(0.17, 0.3));
+        ctx.quadraticCurveTo(...at(0.0, 0.2), ...at(0.17, 0.1));
+        ctx.fillStyle = CARROT;
+        ctx.fill();
+
+        polygon([at(0.13, 1.1), at(0.68, 1.1), at(0.87, 2.2), at(0.8, 2.27), at(0.36, 2.34), at(0.3, 2.28)], SCARF_TAIL);
+
+        ctx.beginPath();
+        ctx.moveTo(...at(-0.86, 0.7));
+        ctx.quadraticCurveTo(...at(0, 0.92), ...at(0.8, 0.7));
+        ctx.quadraticCurveTo(...at(0.9, 0.9), ...at(0.86, 1.12));
+        ctx.quadraticCurveTo(...at(0, 1.52), ...at(-0.86, 1.17));
+        ctx.quadraticCurveTo(...at(-0.97, 1.05), ...at(-0.86, 0.7));
+        ctx.fillStyle = SCARF;
+        ctx.fill();
     }
 
     function draw() {
@@ -408,10 +472,10 @@
         ctx.lineJoin = 'round';
 
         if (!reduceMotion.matches) {
-            ctx.fillStyle = darkMode.matches ? '#fff' : '#b4a7d6';
+            ctx.fillStyle = 'rgba(233,233,233,0.75)';
             for (const f of flakes) {
                 ctx.beginPath();
-                ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                ctx.ellipse(f.x, f.y, f.r * 1.25, f.r, f.phase, 0, Math.PI * 2);
                 ctx.fill();
             }
         }
@@ -419,11 +483,15 @@
         for (const pile of piles) {
             const lift = reduceMotion.matches ? 0 : Math.abs(Math.sin(pile.hop * Math.PI * 2)) * pile.hop * 14;
             const c = centres(pile).map((y) => y - lift);
-            pile.balls.forEach((b, i) => {
-                drawBall(pile.x, c[i], b);
-                if (!isSnowman(pile)) drawScratches(pile.x, c[i], b);
+            const { x, balls } = pile;
+            balls.forEach((ball, i) => {
+                if (i) drawContactShade(x, c[i] + ball.r * 0.95, ball.r);
+                drawBall(x, c[i], ball, !isSnowman(pile));
+                if (i === 1 && isSnowman(pile)) {
+                    drawArms(x, c[1], ball.r, reduceMotion.matches ? 0 : Math.sin(pile.hop * 18) * pile.hop * 0.3);
+                }
             });
-            if (isSnowman(pile)) drawSnowman(pile, c);
+            if (isSnowman(pile)) drawFaceAndScarf(x, c[2], balls[2].r);
         }
         drawSnow();
     }
@@ -438,7 +506,7 @@
                 f.y += f.speed * dt;
                 f.x += Math.sin(now / 900 + f.phase) * 12 * dt;
                 if (f.y >= surfaceY(f.x)) {
-                    addSnow(f.x, f.r * 0.5);
+                    addSnow(f.x, f.r * 1.5);
                     Object.assign(f, newFlake(-4));
                 }
             }
