@@ -8,7 +8,7 @@ Personal GitHub Pages site: a collection of standalone browser-based webtools pl
 
 ```
 docs/
-  index.html                 # landing page: Webtools list + link to the blog
+  index.html                 # landing page: lizard with snowman toy (js/snow-lizard.js), Webtools list + link to the blog
   assets/
     images/                  # static images (e.g. mascot)
     audio/vietnamese/        # local MP3s for the Vietnamese learning tool

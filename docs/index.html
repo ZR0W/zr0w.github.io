@@ -6,13 +6,40 @@
     <title>ZR0W</title>
     <!-- Link to external CSS here -->
     <link rel="stylesheet" href="https://cdn.simplecss.org/simple.min.css">
+    <style>
+        .snow-lizard { margin: 0; }
+        .snow-lizard canvas {
+            display: block;
+            width: 100%;
+            height: 200px;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .snow-lizard img {
+            display: block;
+            box-sizing: border-box;
+            width: 100%;
+            height: auto;
+            border: 4px solid #7e57c2;
+            border-radius: 14px;
+        }
+        .snow-hint { display: block; }
+        .snow-lizard button { margin: 0.5rem 0.15rem 0; padding: 0.3rem 0.7rem; font-size: 0.9rem; }
+    </style>
 </head>
 <body>
-    <h1>Hello World</h1>
-    <figure>
-    <img alt="Happy Code Lizard" src="assets/images/happy_code_lizard-purple.png" />
-    <figcaption>Happy Code Lizard</figcaption>
+    <figure class="snow-lizard">
+        <canvas id="snow" role="img" aria-label="Snow settling on top of the lizard's frame. Drag through it to roll snowballs, and stack three to make a snowman."></canvas>
+        <img alt="Happy Code Lizard" src="assets/images/happy_code_lizard-purple.png" width="974" height="449">
+        <figcaption>
+            Happy Code Lizard
+            <span class="snow-hint">Drag through the snow to roll a ball. Stack three for a snowman.</span>
+            <button type="button" id="snow-add">Add a snowball</button>
+            <button type="button" id="snow-reset">Clear snowmen</button>
+        </figcaption>
     </figure>
+
+    <h1>Hello World</h1>
 
     <h2>Webtools</h2>
     <ul>
@@ -35,5 +62,6 @@
     <ul>
         <li><a href="blog/index.html">Diary / blog</a> – Posts about homelab projects and other things worth writing down.</li>
     </ul>
+    <script src="js/snow-lizard.js"></script>
 </body>
 </html>
